@@ -493,6 +493,7 @@ def warmstart_flow_on_domain(
     final_nll = float("nan")
     post_legal, post_regions = pre_legal, pre_regions
     post_region_fractions = [c / max(int(probe_samples), 1) for c in post_regions]
+    dual_region_seeded = bool(len(idx_c) and len(idx_o))
     meets_gate = False
     try:
         max_rounds = 2
@@ -512,11 +513,9 @@ def warmstart_flow_on_domain(
             post_legal, post_regions = _probe()
             post_region_fractions = [c / max(int(probe_samples), 1) for c in post_regions]
             meets_gate = (
-                post_legal >= float(target_legal_rate)
-                and (
-                    not (len(idx_c) and len(idx_o))
-                    or min(post_region_fractions) >= float(min_region_rate)
-                )
+                dual_region_seeded
+                and post_legal >= float(target_legal_rate)
+                and min(post_region_fractions) >= float(min_region_rate)
             )
             if meets_gate:
                 break
@@ -530,6 +529,7 @@ def warmstart_flow_on_domain(
         "steps": total_steps,
         "seed_conformers": int(len(seeds)),
         "seed_region_counts": seed_region_counts,
+        "dual_region_seeded": dual_region_seeded,
         "pool_size": int(len(z_pool)),
         "jitter_scale_used": float(scale),
         "pre_legal_fraction": pre_legal,

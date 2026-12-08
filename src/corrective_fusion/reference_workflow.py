@@ -394,7 +394,7 @@ def _read_ranges(settings, states, queries, *, use_control=True):
             value["control_energy_anchor_kcal_mol"] = queries.anchor["control_kcal_mol"]
         value["anchor_translation"] = "仅代数加上冻结anchor/RT；未使用参考结果拟合或改变原始范围"
     if "g" in value and ("h" in value or not use_control):
-        return value
+        return {**value, "_direct_gh_bounds": True}
     if "log_v_bounds" in value and ("control_log_v_bounds" in value or not use_control):
         raw, cheap = [], []
         with _IV_LOCK:
@@ -418,7 +418,7 @@ def _read_ranges(settings, states, queries, *, use_control=True):
                             target.append([0.0, float(np.nextafter(float(upper.b), np.inf))])
             finally:
                 mp.iv.prec = old
-        return {**value, "g": raw, "h": cheap}
+        return {**value, "g": raw, "h": cheap, "_direct_gh_bounds": False}
     raise ValueError("参考范围需g/h原始积分范围，或HF与control的log(f/q_pre)范围")
 
 
@@ -818,7 +818,7 @@ def _range_identity_issues(ranges, base, queries, labels, *, use_control=True):
         coverage_error = np.nan
     if not np.isfinite(coverage_error) or coverage_error != 0.:
         issues.append("unallocated_reference_range_coverage_error")
-    if "log_v_bounds" not in ranges:
+    if ranges.get("_direct_gh_bounds") or "log_v_bounds" not in ranges:
         if ranges.get("labels") != labels:
             issues.append("reference_range_identity_mismatch:labels")
         if json_value(ranges.get("reference_mixture")) != {"base": 0.75, "adopted": 0.25}:

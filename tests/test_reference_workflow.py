@@ -290,6 +290,17 @@ def test_reference_incompatible_variance_and_hf_identity_are_not_silently_repair
         old_mix, base, queries, ["I/0", "I/1"], use_control=False)
     new_mix = dict(direct_base, reference_mixture={"base": 0.75, "adopted": 0.25})
     assert _range_identity_issues(new_mix, base, queries, ["I/0", "I/1"], use_control=False) == []
+    # Mixed format supplying both direct g/h and log_v_bounds must still enforce labels & reference_mixture
+    mixed_missing = _read_ranges({"reference_ranges": dict(
+        direct_base, certificate_id="mixed-missing", provenance="unit-test", log_v_bounds=[[0., 1.], [0., 1.]])},
+        _states([state]), queries, use_control=False)
+    assert mixed_missing["_direct_gh_bounds"] is True
+    assert "reference_range_identity_mismatch:reference_mixture" in _range_identity_issues(
+        mixed_missing, base, queries, ["I/0", "I/1"], use_control=False)
+    mixed_valid = _read_ranges({"reference_ranges": dict(
+        new_mix, certificate_id="mixed-valid", provenance="unit-test", log_v_bounds=[[0., 1.], [0., 1.]])},
+        _states([state]), queries, use_control=False)
+    assert _range_identity_issues(mixed_valid, base, queries, ["I/0", "I/1"], use_control=False) == []
     ledger.close()
 
 
@@ -467,5 +478,15 @@ def test_sequential_reference_prefixes_split_error_budget_and_extend_in_place(tm
     decided_inf = {"gates": {"risk_ratio": {"status": "pass"}, "mse512_ratio": {"status": "pass"},
                              "population_mse_star": {"ss": {"status": "pass"}, "mv": {"status": "pass"}},
                              "free_energy_bias_star": {"ss": {"status": "pass"}, "mv": {"status": "pass"}},
-                             "equal_precision_cost": {"status": "pass"}}, "precision_confirmed": True}
+                             "equal_precision_cost": {"status": "pass"}}, "precision_confirmed": True,
+                   "reference_endpoint_stability": {"emp_mse_ratio_stable": True, "per_molecule": {
+                       "F1": {"emp_mse_5pct_passed": True}}}}
     assert reference_extension_candidates(panel_results, decided_inf, panel_cfg) == {}
+    unstable_5pct_inf = dict(decided_inf, reference_endpoint_stability={
+        "emp_mse_ratio_stable": True, "per_molecule": {"F1": {"emp_mse_5pct_passed": False}},
+    })
+    assert reference_extension_candidates(panel_results, unstable_5pct_inf, panel_cfg) == {"F1": 1024}
+    unstable_ratio_inf = dict(decided_inf, reference_endpoint_stability={
+        "emp_mse_ratio_stable": False, "per_molecule": {"F1": {"emp_mse_5pct_passed": True}},
+    })
+    assert reference_extension_candidates(panel_results, unstable_ratio_inf, panel_cfg) == {"F1": 1024}

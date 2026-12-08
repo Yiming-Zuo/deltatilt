@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from .config import effective_hf_config, load_config, preflight, resolve_path, validate_physical_config
-from .runtime import atomic_json, json_value
+from .runtime import RunError, atomic_json, json_value
 from .molecules import molecule_id, molecule_label, MOLECULE_CHOICES
 
 
@@ -87,6 +87,22 @@ def flow_train(config, molecule, output, *, resume=False, steps=None):
             flow, domain, seed_conformers_xyz=seed_xyz or None, seed=flow.config.seed
         )
         atomic_json(warmstart_path, warmstart_report)
+        if config.get("mode") == "paper" and not warmstart_report.get("meets_gate"):
+            with (output / "attempts.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"process_seconds": time.perf_counter() - started,
+                    "iteration": 0, "completed": False, "warmstart_gate_failed": True}, ensure_ascii=False) + "\n")
+            preparation = domain_path.parent / "preparation-report.json"
+            failed_report = {
+                "status": "warmstart_gate_failed", "molecule": molecule,
+                "molecule_label": molecule_label(molecule), "iterations": 0,
+                "warmstart": warmstart_report, "domain": domain.record, "configuration": config,
+                "flow": None, "flow_artifact": None,
+                "process_seconds": sum(json.loads(row)["process_seconds"] for row in (output / "attempts.jsonl").read_text(encoding="utf-8").splitlines()),
+                "preparation": json.loads(preparation.read_text(encoding="utf-8")) if preparation.exists() else None,
+                "setup_scope": "complete_preparation_and_flow" if preparation.exists() else "setup_scope_unresolved",
+            }
+            atomic_json(output / "report.json", failed_report)
+            raise RunError("warmstart_gate_failed", f"{molecule} 暖启动未通过双区探针门槛")
     trainer = FABTrainer(flow, molecular_log_target(domain, target, config["rt_kcal_mol"]),
         config["fab"], target_identity={"domain": domain.record, "source": source_spec, "rt": config["rt_kcal_mol"]})
     if checkpoint.exists():
@@ -135,7 +151,7 @@ def physical_run(config, output, molecule=None, resume=False):
     panel_path = output / "panel-results.json"
     results = json.loads(panel_path.read_text(encoding="utf-8")) if panel_path.exists() else {}
 
-    def _build_molecule_workflow(entry, *, resume_flag):
+    def _build_molecule_workflow(entry, *, resume_flag, startup_role="deployment"):
         name = entry["id"]
         startup_started = time.perf_counter()
         domain = MolecularDomain.from_json(resolve_path(config, entry["domain"]))
@@ -155,13 +171,27 @@ def physical_run(config, output, molecule=None, resume=False):
         control = (None if config["physical"]["reference_mode"] == "importance" else
             GFN2Energy(str(resolve_path(config, config["xtb"]["executable"])), domain.atomic_numbers,
                 root / "gfn2", threads=config["xtb"].get("threads", 1), workers=config["xtb"].get("workers", 1)))
+        effective_role = startup_role
+        if effective_role == "deployment" and resume_flag:
+            stages_dir = root / "stages"
+            groups_n = int(config["physical"]["groups"])
+            batches_n = int(config["physical"]["production_batches"])
+            if groups_n > 0 and batches_n > 0 and all(
+                (stages_dir / f"g{g}-production-{b}.json").exists()
+                for g in range(groups_n) for b in range(batches_n)
+            ):
+                effective_role = "reference_resume"
         startup_path = root / "physical-startup.json"
-        startups = json.loads(startup_path.read_text()) if startup_path.exists() else []
+        startups = json.loads(startup_path.read_text(encoding="utf-8")) if startup_path.exists() else []
         startups.append({"seconds": time.perf_counter() - startup_started,
-                         "scope": "domain_source_models_flow_and_oracle_initialization"})
+                         "scope": "domain_source_models_flow_and_oracle_initialization",
+                         "role": effective_role})
         atomic_json(startup_path, startups)
+        deployment_startup_seconds = sum(row["seconds"] for row in startups if row.get("role", "deployment") == "deployment")
+        research_startup_seconds = sum(row["seconds"] for row in startups if row.get("role", "deployment") != "deployment")
         setup_report = dict(flow_report)
-        setup_report["cold_start_wall_seconds"] = flow_report["process_seconds"] + sum(row["seconds"] for row in startups)
+        setup_report["cold_start_wall_seconds"] = flow_report["process_seconds"] + deployment_startup_seconds
+        setup_report["research_startup_seconds"] = research_startup_seconds
         setup_report["physical_startups"] = startups
         return PhysicalWorkflow(config, root, name, domain, flow, sources.sources, hf, control,
             setup_report=setup_report, resume=resume_flag, progress=progress)
@@ -188,7 +218,7 @@ def physical_run(config, output, molecule=None, resume=False):
             if not candidates:
                 break
             for name, next_n in candidates.items():
-                workflow = _build_molecule_workflow(entries_by_id[name], resume_flag=True)
+                workflow = _build_molecule_workflow(entries_by_id[name], resume_flag=True, startup_role="reference_extension")
                 results[name] = workflow.extend_reference(next_n)
                 atomic_json(panel_path, results)
             inference = evaluate_panel(results, config)

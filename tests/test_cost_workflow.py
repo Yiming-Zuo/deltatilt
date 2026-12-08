@@ -105,3 +105,135 @@ def test_allocated_analytic_times_and_missing_costs_are_not_zero():
     result = hf_report_cost(bad, 2)
     assert result["seconds"] is None and result["status"] == "unresolved"
     assert hf_report_cost({}, 2)["seconds"] is None
+
+
+def test_compile_costs_uses_molecule_hf_workers_override(tmp_path):
+    three_q = {"batch_wall_seconds": 4.0, "queries": [
+        {"query_id": "a", "wall_seconds": 3.0, "status": "completed", "reused": False,
+         "attempts": [{"status": "completed", "wall_seconds": 3.0}]},
+        {"query_id": "b", "wall_seconds": 2.0, "status": "completed", "reused": False,
+         "attempts": [{"status": "completed", "wall_seconds": 2.0}]},
+        {"query_id": "c", "wall_seconds": 2.0, "status": "completed", "reused": False,
+         "attempts": [{"status": "completed", "wall_seconds": 2.0}]}]}
+    config = {
+        "mode": "controlled_engineering_fixture",
+        "physical": {"groups": 1, "production_batches": 1, "production": 2},
+        "hf": {"backend": "gpu4pyscf", "workers": 8},
+        "molecules": [{"id": "F1", "hf": {"workers": 2}}],
+    }
+    atomic_json(tmp_path / "run.json", {"config": {"config": config, "molecule": "F1"}})
+    stages, folder = tmp_path / "stages", tmp_path / "g0"
+    stages.mkdir()
+    folder.mkdir()
+    ledger = CostLedger(tmp_path / "events.sqlite")
+    for stage, duration in (("g0-geometry-boxes", 1.0), ("g0-infrastructure", 2.0),
+                            ("g0-calibration-queries", 5.0), ("g0-validation-queries", 6.0)):
+        ledger.record(stage, "stage_span", duration)
+    ledger.close()
+    for role in ("calibration", "validation"):
+        atomic_json(folder / f"{role}.json", {"hf": three_q})
+    atomic_json(folder / "search_audit.json", {"timing_seconds": {"common": 1.0, "ss": 2.0, "mv": 3.0}})
+    atomic_json(stages / "g0-freeze.json", {"candidates": candidates(),
+        "plans": {name: {"calibration_look": 0} for name in candidates()},
+        "planning_attempts": [{"candidate": name, "look": 0, "seconds": 0.1} for name in candidates()]})
+    atomic_json(stages / "g0-adoption.json", {"baseline": "base", "multiview": "base",
+                                              "timing_seconds": {"ss": 0.2, "mv": 0.3}})
+    for role in ("calibration", "validation", "production"):
+        atomic_json(stages / f"g0-{role}-constants.json", bank_trace(1))
+    endpoint = {"status": "complete", "n": 2, "sampling_cost": [{"wall_seconds": 0.4, "accepted_prefix": 1}, {"wall_seconds": 0.6, "accepted_prefix": 1}],
+                "hf_query_ids": ["a", "b"], "hf_workers": 2, "postprocess_seconds": 0.5, "extra_study_points": 0}
+    atomic_json(stages / "g0-production-0.json", {"hf_report": three_q, "methods": {
+        method: {"endpoints": {"equal_budget": endpoint,
+                               "equal_precision": {"status": "undecided", "reason": "no_nstar_frozen_on_calibration"}}}
+        for method in ("ss", "mv")}})
+    result = compile_costs(tmp_path, {"status": "frozen", "purpose": "controlled_engineering_fixture", "process_seconds": 10.0}, config)
+    assert result["hardware_configuration"]["hf"]["workers"] == 2
+    ss_eb = next(r for r in result["deployments"] if r["method"] == "ss" and r["endpoint"] == "equal_budget")
+    cal_part = next(c for c in ss_eb["components"] if c["name"] == "g0-calibration-queries")
+    # With workers=2, [3.0, 2.0, 2.0] replays to max(3.0, 2.0+2.0)=4.0 (whereas top-level workers=8 would give 3.0)
+    assert cal_part["hf"]["seconds"] == 4.0
+
+
+def test_physical_run_excludes_reference_extension_startups_from_cold_start_cost(tmp_path, monkeypatch):
+    import sys
+    from corrective_fusion import cli
+    import corrective_fusion.backends as backends
+    import corrective_fusion.backends.coordinates as coords
+    import corrective_fusion.backends.prepare as prepare
+    import corrective_fusion.panel_workflow as panel_mod
+    import corrective_fusion.physical_workflow as phys_mod
+    import corrective_fusion.sampling as sampling
+    from corrective_fusion.config import load_preset
+
+    cfg = load_preset("development")
+    cfg["project_root"] = str(tmp_path)
+    cfg["device"] = "cpu"
+    cfg["hf"]["python"] = sys.executable
+    cfg["physical"]["reference_mode"] = "importance"
+    cfg["physical"]["reference_hf"] = 512
+    cfg["physical"]["reference_hf_prefixes"] = [512, 1024]
+    cfg["molecules"] = [dict(cfg["molecules"][0])]
+    mol_id = cfg["molecules"][0]["id"]
+    domain_path = tmp_path / "domain.json"
+    flow_path = tmp_path / "flow.pt"
+    report_path = tmp_path / "flow-report.json"
+    domain_path.write_text("{}", encoding="utf-8")
+    flow_path.write_bytes(b"flow")
+    report_path.write_text(json.dumps({
+        "status": "frozen", "domain": {"id": mol_id},
+        "flow_artifact": {"sha256": "abc"}, "process_seconds": 100.0,
+    }), encoding="utf-8")
+    cfg["molecules"][0].update(domain=str(domain_path), flow=str(flow_path), flow_report=str(report_path))
+
+    class StubDomain:
+        record = {"id": mol_id}
+        atomic_numbers = [1]
+        @classmethod
+        def from_json(cls, path):
+            return cls()
+
+    class StubFlow:
+        @classmethod
+        def load(cls, path, device):
+            return cls()
+        def artifact_identity(self):
+            return {"sha256": "abc"}
+
+    class StubSources:
+        sources = []
+
+    seen_setups = []
+
+    class StubWorkflow:
+        def __init__(self, config, root, name, domain, flow, sources, hf, control, *, setup_report, resume, progress):
+            seen_setups.append(dict(setup_report))
+            self.setup_report = setup_report
+        def run(self):
+            return {"status": "unresolved", "reference": {"n_hf": 512, "status": "unresolved", "issues": [], "precision": {"status": "unresolved"}}}
+        def extend_reference(self, next_n):
+            return {"status": "ok", "reference": {"n_hf": next_n, "status": "ok", "issues": [], "precision": {"status": "ok"}}}
+
+    eval_calls = {"n": 0}
+    def fake_evaluate(results, config):
+        eval_calls["n"] += 1
+        if eval_calls["n"] == 1:
+            return {"status": "undecided", "gates": {"risk_ratio": {"status": "undecided"}}, "precision_confirmed": False}
+        return {"status": "pass", "gates": {"risk_ratio": {"status": "pass"}, "mse512_ratio": {"status": "pass"},
+                          "population_mse_star": {"ss": {"status": "pass"}, "mv": {"status": "pass"}},
+                          "free_energy_bias_star": {"ss": {"status": "pass"}, "mv": {"status": "pass"}},
+                          "equal_precision_cost": {"status": "pass"}}, "precision_confirmed": True}
+
+    monkeypatch.setattr(coords, "MolecularDomain", StubDomain)
+    monkeypatch.setattr(prepare, "validate_frozen_identity", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "_sources", lambda *a, **kw: (StubSources(), {}))
+    monkeypatch.setattr(sampling, "BoxSplineFlow", StubFlow)
+    monkeypatch.setattr(backends, "build_hf_backend", lambda *a, **kw: object())
+    monkeypatch.setattr(phys_mod, "PhysicalWorkflow", StubWorkflow)
+    monkeypatch.setattr(panel_mod, "evaluate_panel", fake_evaluate)
+
+    cli.physical_run(cfg, tmp_path / "panel-out")
+    assert len(seen_setups) == 2
+    assert seen_setups[0]["physical_startups"][0]["role"] == "deployment"
+    assert seen_setups[1]["physical_startups"][1]["role"] == "reference_extension"
+    assert np.isclose(seen_setups[1]["cold_start_wall_seconds"], seen_setups[0]["cold_start_wall_seconds"])
+    assert seen_setups[1]["research_startup_seconds"] >= 0.0

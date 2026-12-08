@@ -7,6 +7,7 @@ import sqlite3
 
 import numpy as np
 
+from .config import effective_hf_config
 from .physical.calibration import Candidate
 from .runtime import atomic_json
 from .molecules import molecule_label
@@ -331,7 +332,8 @@ def compile_costs(directory, setup_report=None, settings=None):
             config["physical"] = dict(settings)
     physical = config.get("physical", {})
     molecule = binding.get("molecule", directory.name)
-    workers = config.get("hf", {}).get("workers")
+    hf_cfg = effective_hf_config(config, molecule) if isinstance(config.get("hf"), dict) else {}
+    workers = hf_cfg.get("workers")
     if workers is None and config.get("mode") == "controlled_engineering_fixture":
         workers = 1
     events, setup = _ledger(directory), _setup_cost(setup_report)
@@ -422,7 +424,8 @@ def compile_costs(directory, setup_report=None, settings=None):
                 status="reconstructed" if complete else "unresolved", failure_records_retained=True)
     result = dict(schema=1, molecule=molecule, molecule_label=molecule_label(molecule), deployments=records, summaries=summaries,
                   research=_research_summary(events, setup),
-                  hardware_configuration={key: config.get(key) for key in ("device", "threads", "hf")},
+                  hardware_configuration={"device": config.get("device"), "threads": config.get("threads"),
+                                          "hf": hf_cfg or config.get("hf")},
                   comparability_status="runtime_certificate_required", cost_gate="undecided",
                   cost_gate_reason="完整期望费用比还需覆盖所有可达运行分支的证书以及双方独立物理精度验收")
     atomic_json(directory / "costs.json", result)

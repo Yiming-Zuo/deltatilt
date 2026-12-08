@@ -730,6 +730,7 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
                                       if cost_missing else paired_cost_gate(differences, cost_certificate,
                                                                             precision_confirmed=precision_confirmed))
     status = "pass" if all(all_pass(gates[key]) for key in gate_names) else "undecided"
+    endpoint_stability = _reference_endpoint_stability(results, records, gates, molecules, groups, batches)
     return json_value({"status": status, "point_summary": summary, "gates": gates,
                        "molecule_labels": {m: molecule_label(m) for m in molecules},
                        "precision_confirmed": precision_confirmed, "diagnostics": diagnostic_rows,
@@ -740,6 +741,7 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
                        "free_energy_risk_interval_scope": "同一参考联合集合的逐分子/组外包；未新增主检验门",
                        "risk_interval_issues": risk_issues,
                        "reference_joint_consistency": "not_contradicted" if reference_compatible else "incompatible",
+                       "reference_endpoint_stability": endpoint_stability,
                        "certificate_binding_missing_or_changed": invalid_bindings,
                        "certificate_coverage_issues": coverage_issues,
                        "inference_units": {"molecules": 4, "independent_groups": 20,
@@ -749,6 +751,117 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
                        "interpretation": "正式pass来自联合辅助集合和全路径证书；未通过上界不等于已证无收益，refuted仅由相应反向界给出"})
 
 
+def _reference_endpoint_stability(results, records, gates, molecules, groups, batches):
+    expected_n = groups * batches
+    per_molecule = {}
+    panel_data = []
+    for molecule in molecules:
+        ref = (results.get(molecule) or {}).get("reference") or {}
+        precision = ref.get("precision") or {}
+        p_ci = precision.get("population_interval")
+        p_pt = _number(ref.get("population"))
+        low = _number(p_ci.get("low")) if isinstance(p_ci, dict) else None
+        high = _number(p_ci.get("high")) if isinstance(p_ci, dict) else None
+        ss_vals = [_number(r.get("p512")) for r in records
+                   if r["molecule"] == molecule and r["method"] == "ss"
+                   and r.get("endpoint_status", {}).get("equal_budget") == "complete"]
+        mv_vals = [_number(r.get("p512")) for r in records
+                   if r["molecule"] == molecule and r["method"] == "mv"
+                   and r.get("endpoint_status", {}).get("equal_budget") == "complete"]
+        ss_complete = len(ss_vals) == expected_n and all(v is not None for v in ss_vals)
+        mv_complete = len(mv_vals) == expected_n and all(v is not None for v in mv_vals)
+        emp_min_mse = None
+        emp_mse_fraction = None
+        emp_mse_5pct_passed = None
+        if ss_complete and mv_complete and p_pt is not None and low is not None and high is not None and low <= high:
+            ss_arr = np.asarray(ss_vals, dtype=float)
+            mv_arr = np.asarray(mv_vals, dtype=float)
+            mse_ss = float(np.mean((ss_arr - p_pt) ** 2))
+            mse_mv = float(np.mean((mv_arr - p_pt) ** 2))
+            emp_min_mse = min(mse_ss, mse_mv)
+            radius = max(abs(p_pt - low), abs(high - p_pt))
+            if emp_min_mse > 0:
+                emp_mse_fraction = float((radius ** 2) / emp_min_mse)
+                emp_mse_5pct_passed = bool(emp_mse_fraction <= 0.05)
+            else:
+                emp_mse_5pct_passed = bool(radius == 0.0)
+            panel_data.append((ss_arr, mv_arr, low, high))
+        per_molecule[molecule] = {
+            "reference_status": ref.get("status"),
+            "fallback_passed": precision.get("fallback_passed"),
+            "population_interval": {"low": low, "high": high} if low is not None and high is not None else None,
+            "emp_min_mse512": emp_min_mse,
+            "emp_mse_fraction": emp_mse_fraction,
+            "emp_mse_5pct_passed": emp_mse_5pct_passed,
+        }
+
+    min_ratio = None
+    max_ratio = None
+    emp_mse_ratio_stable = None
+    if len(panel_data) == len(molecules) and panel_data:
+        def _eval_bound(r, *, maximize):
+            total = 0.0
+            for ss_arr, mv_arr, lo, hi in panel_data:
+                pts = [lo, hi]
+                if (maximize and r > 1.0) or ((not maximize) and r < 1.0):
+                    crit = (float(np.mean(mv_arr)) - r * float(np.mean(ss_arr))) / (1.0 - r)
+                    pts.append(float(np.clip(crit, lo, hi)))
+                vals = [float(np.mean((mv_arr - x) ** 2)) - r * float(np.mean((ss_arr - x) ** 2)) for x in pts]
+                total += max(vals) if maximize else min(vals)
+            return total
+
+        min_denom = sum(
+            min(float(np.mean((ss_arr - float(np.clip(np.mean(ss_arr), lo, hi))) ** 2)),
+                float(np.mean((ss_arr - lo) ** 2)), float(np.mean((ss_arr - hi) ** 2)))
+            for ss_arr, _, lo, hi in panel_data
+        )
+        if min_denom > 0:
+            lo_r, hi_r = 0.0, 1.0
+            while _eval_bound(hi_r, maximize=True) > 0 and hi_r < 1e6:
+                hi_r *= 2.0
+            if _eval_bound(hi_r, maximize=True) <= 0:
+                for _ in range(60):
+                    mid = 0.5 * (lo_r + hi_r)
+                    if _eval_bound(mid, maximize=True) > 0:
+                        lo_r = mid
+                    else:
+                        hi_r = mid
+                max_ratio = float(hi_r)
+            lo_r, hi_r = 0.0, max_ratio if max_ratio is not None else 1.0
+            while _eval_bound(hi_r, maximize=False) > 0 and hi_r < 1e6:
+                hi_r *= 2.0
+            if _eval_bound(hi_r, maximize=False) <= 0:
+                for _ in range(60):
+                    mid = 0.5 * (lo_r + hi_r)
+                    if _eval_bound(mid, maximize=False) >= 0:
+                        lo_r = mid
+                    else:
+                        hi_r = mid
+                min_ratio = float(lo_r)
+            if min_ratio is not None and max_ratio is not None:
+                emp_mse_ratio_stable = bool(max_ratio < 1.0 or min_ratio >= 1.0)
+            else:
+                emp_mse_ratio_stable = False
+        else:
+            emp_mse_ratio_stable = False
+
+    joint_gates_decided = (
+        gates.get("risk_ratio", {}).get("status") in ("pass", "refuted")
+        and gates.get("mse512_ratio", {}).get("status") in ("pass", "refuted")
+        and all(gates.get("population_mse_star", {}).get(m, {}).get("status") in ("pass", "refuted") for m in METHODS)
+        and all(gates.get("free_energy_bias_star", {}).get(m, {}).get("status") in ("pass", "refuted") for m in METHODS)
+    )
+    all_emp_5pct_ok = all(row["emp_mse_5pct_passed"] is not False for row in per_molecule.values())
+    stable = bool(joint_gates_decided and emp_mse_ratio_stable is not False and all_emp_5pct_ok)
+    return {
+        "joint_gates_decided": joint_gates_decided,
+        "emp_mse512_ratio_interval": [min_ratio, max_ratio] if min_ratio is not None and max_ratio is not None else None,
+        "emp_mse_ratio_stable": emp_mse_ratio_stable,
+        "per_molecule": per_molecule,
+        "stable": stable,
+    }
+
+
 def reference_extension_candidates(results, inference, config):
     settings = config.get("physical", {})
     raw_prefixes = settings.get("reference_hf_prefixes")
@@ -756,6 +869,8 @@ def reference_extension_candidates(results, inference, config):
     if len(prefixes) <= 1:
         return {}
     gates = inference.get("gates", {})
+    stability = inference.get("reference_endpoint_stability") or {}
+    per_mol_stability = stability.get("per_molecule") or {}
     ref_dependent_undecided = (
         gates.get("risk_ratio", {}).get("status") == "undecided"
         or gates.get("mse512_ratio", {}).get("status") == "undecided"
@@ -763,9 +878,8 @@ def reference_extension_candidates(results, inference, config):
         or any(gates.get("free_energy_bias_star", {}).get(m, {}).get("status") == "undecided" for m in METHODS)
         or (gates.get("equal_precision_cost", {}).get("status") == "undecided"
             and not inference.get("precision_confirmed"))
+        or stability.get("emp_mse_ratio_stable") is False
     )
-    if not ref_dependent_undecided:
-        return {}
     candidates = {}
     molecules = tuple(item["id"] if isinstance(item, dict) else item for item in config.get("molecules", []))
     for molecule in molecules:
@@ -781,6 +895,13 @@ def reference_extension_candidates(results, inference, config):
                or issue.startswith("reference_range_identity_mismatch")
                or issue in ("reference_target_identity_missing", "unallocated_reference_range_coverage_error")
                for issue in issues):
+            continue
+        mol_needs_extension = (
+            ref_dependent_undecided
+            or (ref.get("status") is not None and ref.get("status") != "ok")
+            or per_mol_stability.get(molecule, {}).get("emp_mse_5pct_passed") is False
+        )
+        if not mol_needs_extension:
             continue
         current = int(ref.get("n_hf") or 0)
         if current < prefixes[-1]:

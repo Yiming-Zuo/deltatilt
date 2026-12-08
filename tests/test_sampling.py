@@ -403,8 +403,66 @@ def test_dual_region_warmstart_preserves_domain_and_populates_both_regions():
     assert np.array_equal(domain.lower, lower0) and np.array_equal(domain.upper, upper0)
     assert np.array_equal(domain.periodic, periodic0) and domain.box_volume == vol0
     assert ws["status"] == "completed"
+    assert ws["dual_region_seeded"] is True
     assert ws["post_legal_fraction"] >= 0.5
     assert ws["post_region_counts"][0] > 0 and ws["post_region_counts"][1] > 0
     assert len(ws["post_region_fractions"]) == 2
     assert min(ws["post_region_fractions"]) >= 0.10
     assert ws["meets_gate"] is True
+
+    ref_reg = int(domain.region(domain.reference_y[None])[0])
+    single_xyz = xyz_c if ref_reg == 0 else xyz_o
+    fl_single = BoxSplineFlow(domain.lower, domain.upper, domain.periodic, FlowConfig(layers=2, hidden=16, bins=4, seed=1024))
+    ws_single = warmstart_flow_on_domain(fl_single, domain, seed_conformers_xyz=[single_xyz],
+                                         steps=20, batch_size=64, probe_samples=128)
+    assert ws_single["dual_region_seeded"] is False
+    assert ws_single["meets_gate"] is False
+
+
+def test_flow_train_paper_mode_blocks_failed_warmstart_gate(tmp_path, monkeypatch):
+    import json
+    from corrective_fusion import cli
+    from corrective_fusion.backends.coordinates import MolecularDomain, build_zmatrix
+    import corrective_fusion.backends.potentials as potentials
+    import corrective_fusion.backends.prepare as prepare
+    from corrective_fusion.config import load_preset
+    from corrective_fusion.runtime import RunError
+    import corrective_fusion.sampling.training as training
+
+    xyz = np.array([[-.3, .92, 0.], [0., 0., 0.], [1.45, 0., 0.], [1.75, -.5, .77]])
+    bonds = [[0, 1, 1], [1, 2, 1], [2, 3, 1]]
+    bases, zmat = build_zmatrix([1, 8, 8, 1], bonds, xyz)
+    domain_rec = {
+        "symbols": ["H", "O", "O", "H"], "atomic_numbers": [1, 8, 8, 1],
+        "atom_maps": [1, 2, 3, 4], "reference_angstrom": xyz.tolist(), "bonds": bonds,
+        "base_atoms": bases, "z_matrix": zmat, "covalent_radii_angstrom": [.31, .66, .66, .31],
+        "main_torsion_indices": [0, 1, 2, 3], "carbon_stereocenters": [],
+    }
+    domain_path = tmp_path / "domain.json"
+    domain_path.write_text(json.dumps(domain_rec), encoding="utf-8")
+    model_path = tmp_path / "off24.model"
+    model_path.write_bytes(b"stub")
+
+    cfg = load_preset("physical")
+    cfg["project_root"] = str(tmp_path)
+    cfg["device"] = "cpu"
+    cfg["molecules"][0]["domain"] = str(domain_path)
+    cfg["sources"]["off24-medium"]["path"] = str(model_path)
+
+    class DummyPotential:
+        def __init__(self, *args, **kwargs):
+            self.events = []
+
+    monkeypatch.setattr(prepare, "validate_frozen_identity", lambda *args, **kwargs: None)
+    monkeypatch.setattr(potentials, "MACEPotential", DummyPotential)
+    monkeypatch.setattr(training, "warmstart_flow_on_domain", lambda *args, **kwargs: {
+        "status": "completed", "dual_region_seeded": False, "meets_gate": False,
+        "post_legal_fraction": 0.25, "post_region_fractions": [0.25, 0.0], "seed_region_counts": [1, 0],
+    })
+
+    out = tmp_path / "flow-run"
+    with pytest.raises(RunError, match="暖启动未通过双区探针门槛") as exc:
+        cli.flow_train(cfg, cfg["molecules"][0]["id"], out)
+    assert exc.value.code == "warmstart_gate_failed"
+    saved = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "warmstart_gate_failed" and saved["iterations"] == 0
