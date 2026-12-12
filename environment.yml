@@ -1,4 +1,4 @@
-name: corrective-fusion
+name: deltatilt
 channels:
   - conda-forge
 dependencies:

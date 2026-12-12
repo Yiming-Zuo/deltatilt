@@ -1,5 +1,5 @@
 import numpy as np
-from corrective_fusion.runtime import random_stream
+from deltatilt.runtime import random_stream
 
 
 def test_region_substream_does_not_depend_on_other_region_consumption():

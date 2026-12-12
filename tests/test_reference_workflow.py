@@ -6,18 +6,18 @@ import pytest
 import torch
 import mpmath as mp
 
-from corrective_fusion.examples import AnalyticSystem
-from corrective_fusion.physical.calibration import Candidate
-from corrective_fusion.queries import QueryRunner
-from corrective_fusion.reference_workflow import (run_reference, _density_arrays, _states, _outer_mean,
+from deltatilt.examples import AnalyticSystem
+from deltatilt.physical.calibration import Candidate
+from deltatilt.queries import QueryRunner
+from deltatilt.reference_workflow import (run_reference, _density_arrays, _states, _outer_mean,
                                       _kernel_specifications, _auxiliary_bounds, _iv_interval,
                                       _component_budget, _read_ranges, _reference_precision,
                                       _range_identity_issues, _population_integral_enclosure,
                                       _sum_mass, _kernel_bound, enrich_reference_risks)
 from fractions import Fraction
-from corrective_fusion.physical.statistics import Interval
-from corrective_fusion.runtime import CostLedger, RunError
-from corrective_fusion.sampling import BoxSplineFlow, FlowConfig, FrozenBase
+from deltatilt.physical.statistics import Interval
+from deltatilt.runtime import CostLedger, RunError
+from deltatilt.sampling import BoxSplineFlow, FlowConfig, FrozenBase
 
 
 @pytest.fixture(autouse=True)
@@ -363,8 +363,8 @@ def test_cached_reference_can_gain_free_energy_risk_without_new_queries():
 
 
 def test_sequential_reference_prefixes_split_error_budget_and_extend_in_place(tmp_path, monkeypatch):
-    import corrective_fusion.reference_workflow as ref_mod
-    from corrective_fusion.panel_workflow import reference_extension_candidates
+    import deltatilt.reference_workflow as ref_mod
+    from deltatilt.panel_workflow import reference_extension_candidates
 
     # Case 1: missing range certificate stops immediately at look 1 without wasting extra HF calls
     case1_dir = tmp_path / "case1"
@@ -490,3 +490,32 @@ def test_sequential_reference_prefixes_split_error_budget_and_extend_in_place(tm
         "emp_mse_ratio_stable": False, "per_molecule": {"F1": {"emp_mse_5pct_passed": True}},
     })
     assert reference_extension_candidates(panel_results, unstable_ratio_inf, panel_cfg) == {"F1": 1024}
+
+
+def test_four_source_molecular_reference_reuses_pilot_and_prefix(tmp_path):
+    from types import SimpleNamespace
+    from deltatilt.delta_molecular import molecular_reference
+
+    system, base, ledger, queries, state, settings = fixture(tmp_path)
+    try:
+        settings.update(bank_prefixes=[128], reference_hf_prefixes=[64, 128],
+                        reference_cheap=512, reference_pilot=64)
+        workflow = SimpleNamespace(base=base, queries=queries, settings=settings, directory=tmp_path,
+            config={"rt_kcal_mol":system.rt, "limits":{"max_rejection_proposals":None}},
+            code=901, seed=57)
+        states = [state, dict(state, id="g0/mv")]
+        first = molecular_reference(workflow, states, [])
+        assert first["control"] == "pilot_four_source" and first["n_hf"] in (64,128)
+        assert sum(first["pilot_model"]["coefficients"]) == pytest.approx(1)
+        previous = queries.usage["hf_requests"]
+        second = molecular_reference(workflow, states, [], min_hf_points=128)
+        assert second["n_hf"] == 128 and second["pilot_model"] == first["pilot_model"]
+        assert queries.usage["hf_requests"] - previous == 128-first["n_hf"]
+        assert second["reference_result"]["n_cheap"] == 512
+        assert second["normalizer_points"] == 128
+        settings["reference_mode"] = "importance"
+        plain = molecular_reference(workflow, states, [], min_hf_points=128)
+        assert plain["pilot_model"] is None and plain["control"] == "none"
+        assert np.all(np.array(plain["reference_result"]["control_coefficients"]) == 0)
+    finally:
+        ledger.close()

@@ -2,9 +2,9 @@ import json
 
 import numpy as np
 
-from corrective_fusion.cost_workflow import bank_cost, compile_costs, hf_report_cost, schedule_replay
-from corrective_fusion.physical.calibration import Candidate
-from corrective_fusion.runtime import CostLedger, atomic_json
+from deltatilt.cost_workflow import bank_cost, compile_costs, hf_report_cost, schedule_replay
+from deltatilt.physical.calibration import Candidate
+from deltatilt.runtime import CostLedger, atomic_json
 
 
 def candidates():
@@ -156,14 +156,14 @@ def test_compile_costs_uses_molecule_hf_workers_override(tmp_path):
 
 def test_physical_run_excludes_reference_extension_startups_from_cold_start_cost(tmp_path, monkeypatch):
     import sys
-    from corrective_fusion import cli
-    import corrective_fusion.backends as backends
-    import corrective_fusion.backends.coordinates as coords
-    import corrective_fusion.backends.prepare as prepare
-    import corrective_fusion.panel_workflow as panel_mod
-    import corrective_fusion.physical_workflow as phys_mod
-    import corrective_fusion.sampling as sampling
-    from corrective_fusion.config import load_preset
+    from deltatilt import cli
+    import deltatilt.backends as backends
+    import deltatilt.backends.coordinates as coords
+    import deltatilt.backends.prepare as prepare
+    import deltatilt.panel_workflow as panel_mod
+    import deltatilt.physical_workflow as phys_mod
+    import deltatilt.sampling as sampling
+    from deltatilt.config import load_preset
 
     cfg = load_preset("development")
     cfg["project_root"] = str(tmp_path)

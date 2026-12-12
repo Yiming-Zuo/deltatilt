@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from corrective_fusion.constant_effect import (
+from deltatilt.constant_effect import (
     BankNode,
     ConstantEffectGroup,
     DecisionGraph,
@@ -28,7 +28,7 @@ from corrective_fusion.constant_effect import (
     rejection_failure_upper,
     run_constant_effect_request,
 )
-from corrective_fusion.mechanism.intervals import Interval as I, isum
+from deltatilt.mechanism.intervals import Interval as I, isum
 
 
 def four_atom_measure(target_over_pre=(1.2, 2.8, 1.2, 2.8)):

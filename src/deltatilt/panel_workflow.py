@@ -9,6 +9,14 @@ from pathlib import Path
 import numpy as np
 
 from .config import resolve_path
+from .joint_adjudication import (
+    U_TAXONOMY,
+    paired_risk_contrast_bounds,
+    per_group_reference_envelopes,
+    project_joint_reference_claims,
+    run_adaptive_reference_stopping,
+    select_next_reference_extension,
+)
 from .panel import (RunCertificate, betting_upper, bias_gate, constant_variance_gate,
                     halfwidth_gate, paired_cost_gate, summarize_panel, _interval_context, _iv_lower, _iv_upper)
 from .physical.inference import stratified_risk, stratified_free_energy_risk
@@ -386,7 +394,7 @@ def _risk_bounds(certificates, molecules, groups):
     return {key: np.repeat(np.asarray(value)[:, None], groups, axis=1) for key, value in derived.items()}
 
 
-def _risk_gate(intervals, bounds):
+def _risk_gate(intervals, bounds, *, paired_contrast=None):
     if intervals is None or bounds is None:
         return _missing("缺少实际采用状态的参考风险集合，或V0/Vmax/验证错误的全路径证书")
     ss, mv = intervals["ss"], intervals["mv"]
@@ -398,6 +406,13 @@ def _risk_gate(intervals, bounds):
     ss = np.stack((np.maximum(ss[..., 0], 0), np.minimum(ss[..., 1], maximum)), axis=-1)
     mv = np.stack((np.maximum(mv[..., 0], 0), np.minimum(mv[..., 1], maximum)), axis=-1)
     value = np.stack((mv[..., 0]-.8*ss[..., 1], mv[..., 1]-.8*ss[..., 0]), axis=-1)
+    if paired_contrast is not None:
+        pc = np.asarray(paired_contrast, dtype=float)
+        if pc.shape == value.shape and np.isfinite(pc).all():
+            lo = np.maximum(value[..., 0], pc[..., 0])
+            hi = np.minimum(value[..., 1], pc[..., 1])
+            if np.all(lo <= hi):
+                value = np.stack((lo, hi), axis=-1)
     cap = .2*base
     if np.any(maximum < cap):
         return {"status": "incompatible", "reason": "Vmax小于正确比较截断范围"}
@@ -494,7 +509,7 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
         return _missing("missing_raw_constant_effect_result", endpoint=endpoint,
                         meaning="须提供certify-constants结果文件；手填d/v/B_D或pass标签不能放行")
     from .constant_effect import (constant_effect_artifact_identity, constant_effect_input_identity,
-                                 load_constant_effect_request)
+                                 load_constant_effect_request, verify_calibration_contract_run_binding)
     try:
         source = resolve_path(config, record)
         value = json.loads(source.read_text(encoding="utf-8"))
@@ -551,10 +566,22 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
                 or program.hf_queries_before_production != settings["calibration"] + settings["validation"]
                 or program.maximum_production_queries != max(settings["production"], *settings["n_star_menu"])):
             return _missing("constant_effect_program_configuration_mismatch", endpoint=endpoint)
+        if program.calibration_contract is not None:
+            ok_cfg, cfg_reason = verify_calibration_contract_run_binding(
+                program.calibration_contract, settings, molecule=str(molecule), expected_menu=menu,
+            )
+            if not ok_cfg:
+                return _missing(cfg_reason, endpoint=endpoint)
+            run_phys = json.loads((Path(binding["run_dir"]) / "run.json").read_text(encoding="utf-8"))["config"]["config"].get("physical", {})
+            ok_run, run_reason = verify_calibration_contract_run_binding(
+                program.calibration_contract, run_phys, molecule=str(molecule), expected_menu=menu,
+            )
+            if not ok_run:
+                return _missing(run_reason, endpoint=endpoint)
         uniform = program.compile(**options)
         if uniform.get("status") != "bounded":
             details = {key: uniform[key] for key in ("reason_category", "comparison_scope",
-                "domain_status", "failure_reachability", "required_scope", "reachability")
+                "domain_status", "failure_reachability", "required_scope", "reachability", "totality_report")
                 if key in uniform}
             if endpoint == "equal_precision":
                 details.update(observed_nstar_status="all_frozen",
@@ -564,7 +591,8 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
                 or value.get("inference_eligible") is not True
                 or value.get("scope") != "formal_primitive_certificates"
                 or value.get("uses_exported_summary_arrays") is not False
-                or value.get("program_coverage") != "verified_structural_superset"
+                or value.get("program_coverage") not in ("verified_structural_superset", "verified_layered_total_contract")
+                or value.get("program_coverage") != uniform.get("program_coverage")
                 or value.get("uniform_program") != uniform):
             return _missing("constant_effect_calculation_incomplete_or_not_formally_eligible", endpoint=endpoint,
                             calculation_status=value.get("status"), calculation_reason=value.get("reason"))
@@ -592,6 +620,19 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
 
 def evaluate_panel(results: dict, config: dict, certificates=None):
 
+    if config.get("physical",{}).get("inference_protocol")=="paired_delta_v2":
+        # An explicitly supplied historical certificate can replay only historical input records.
+        archived = bool(results) and certificates is not None and all(
+            "input_identity" in row.get("reference", {}) and "protocol" not in row["reference"]
+            for row in results.values())
+        if not archived:
+            from .delta_molecular import delta_panel
+            return delta_panel(results,config)
+        legacy = dict(config)
+        legacy["physical"] = dict(config["physical"], inference_protocol="legacy")
+        historical = evaluate_panel(results, legacy, certificates)
+        historical["protocol"] = "legacy"
+        return historical
     cert = _read_certificates(config, certificates)
     coverage_issues = _coverage_issues(cert)
     molecules, records, groups_index, summary, diagnostic_rows, failures = _collect(results, config)
@@ -648,7 +689,32 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
         mse_star[method], _ = _full_array(molecules, groups, lambda m, g: star_interval(m, g, "population_mse"))
         bias_star[method], _ = _full_array(molecules, groups, lambda m, g: star_interval(m, g, "free_energy_bias"))
     risk_bounds = _risk_bounds(cert, molecules, groups)
-    gates["risk_ratio"] = _risk_gate(risk, risk_bounds)
+    paired_risk_array = None
+    if risk["ss"] is not None and risk["mv"] is not None:
+        paired_rows = []
+        paired_ok = True
+        rt_val = float(config.get("rt_kcal_mol", .59616))
+        for m in molecules:
+            specs = []
+            for g in range(groups):
+                grp = groups_index[(m, g)]
+                b_name, mv_name = grp["decision"]["baseline"], grp["decision"]["multiview"]
+                specs.append({
+                    "group": g,
+                    "k_ss": int(grp["candidates"][b_name]["k"]),
+                    "k_mv": int(grp["candidates"][mv_name]["k"]),
+                    "same_state": (b_name == mv_name),
+                    "ss_id": f"g{g}/ss",
+                    "mv_id": f"g{g}/mv",
+                })
+            mol_pr = paired_risk_contrast_bounds(results[m]["reference"], specs, ratio_threshold=.8, rt=rt_val)
+            if mol_pr.get("status") != "ok":
+                paired_ok = False
+                break
+            paired_rows.append([mol_pr["per_group_contrast"][g] for g in range(groups)])
+        if paired_ok:
+            paired_risk_array = np.asarray(paired_rows, dtype=float)
+    gates["risk_ratio"] = _risk_gate(risk, risk_bounds, paired_contrast=paired_risk_array)
     envelope = cert.get("functional_bounds", {})
     valid_envelope = _scope_valid(envelope)
     contrast = None if any(mse512[a] is None for a in METHODS) else np.stack(
@@ -731,6 +797,78 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
                                                                             precision_confirmed=precision_confirmed))
     status = "pass" if all(all_pass(gates[key]) for key in gate_names) else "undecided"
     endpoint_stability = _reference_endpoint_stability(results, records, gates, molecules, groups, batches)
+    joint_projection = project_joint_reference_claims(
+        results,
+        records,
+        groups_index,
+        config,
+        halfwidth_gates=gates["expected_halfwidth"],
+        cost_gate=gates["equal_precision_cost"],
+    )
+    # Layer B formal independent-group one-sided betting gates fed by Layer A per-group outer envelopes over C_ref
+    group_envelopes = per_group_reference_envelopes(results, records, groups_index, config)
+    realized_formal = {
+        "risk_ratio": gates["risk_ratio"],
+        "mse512_ratio": (
+            _linear_gate(
+                group_envelopes["paired_mse512_contrast"],
+                _broadcast_bound(envelope.get("mse512_difference_lower"), molecules, groups),
+                _broadcast_bound(envelope.get("mse512_difference_upper"), molecules, groups),
+                denominator=group_envelopes["ss_mse512"],
+            )
+            if valid_envelope else _missing("缺少全可达状态 functional_bounds 证书（独立组单侧检验保持未决）")
+        ),
+        "population_mse_star": {
+            method: (
+                _linear_gate(
+                    group_envelopes["mse_star"][method],
+                    np.zeros((len(molecules), groups)),
+                    _broadcast_bound(envelope.get("mse_star_upper", {}).get(method), molecules, groups),
+                    threshold=4e-4,
+                )
+                if valid_envelope else _missing("缺少全可达状态 mse_star_upper 证书（独立组单侧检验保持未决）")
+            )
+            for method in METHODS
+        },
+        "free_energy_bias_star": {
+            method: _bias_result(group_envelopes["signed_bias_star"][method], envelope, method)
+            for method in METHODS
+        },
+        "expected_halfwidth": gates["expected_halfwidth"],
+        "constant_variance": gates["constant_variance"],
+        "constant_point_accuracy": gates["constant_point_accuracy"],
+    }
+    realized_precision_confirmed = (
+        not group_envelopes["incompatible"]
+        and all(
+            all_pass(realized_formal[k])
+            for k in (
+                "population_mse_star",
+                "free_energy_bias_star",
+                "expected_halfwidth",
+                "constant_variance",
+                "constant_point_accuracy",
+            )
+        )
+    )
+    realized_formal["equal_precision_cost"] = (
+        _missing("缺少完整配对冷启动费用或某个冻结n*未定", missing=cost_missing)
+        if cost_missing
+        else paired_cost_gate(differences, cost_certificate, precision_confirmed=realized_precision_confirmed)
+    )
+    realized_formal["precision_confirmed"] = realized_precision_confirmed
+    realized_formal_status = (
+        "incompatible" if group_envelopes["incompatible"]
+        else ("pass" if all(all_pass(realized_formal[k]) for k in (
+            "risk_ratio", "mse512_ratio", "population_mse_star",
+            "free_energy_bias_star", "expected_halfwidth",
+            "constant_variance", "constant_point_accuracy", "equal_precision_cost",
+        )) else "undecided")
+    )
+    realized_formal["status"] = realized_formal_status
+    realized_formal["scope"] = "simulated_world_side_diagnostic_only"
+    realized_formal["substitutes_for_formal_panel_status"] = False
+    realized_formal["cannot_promote_primary_package"] = True
     return json_value({"status": status, "point_summary": summary, "gates": gates,
                        "molecule_labels": {m: molecule_label(m) for m in molecules},
                        "precision_confirmed": precision_confirmed, "diagnostics": diagnostic_rows,
@@ -742,6 +880,9 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
                        "risk_interval_issues": risk_issues,
                        "reference_joint_consistency": "not_contradicted" if reference_compatible else "incompatible",
                        "reference_endpoint_stability": endpoint_stability,
+                       "joint_reference_projection": joint_projection,
+                       "realized_panel_formal_gates": realized_formal,
+                       "u_taxonomy": list(U_TAXONOMY),
                        "certificate_binding_missing_or_changed": invalid_bindings,
                        "certificate_coverage_issues": coverage_issues,
                        "inference_units": {"molecules": 4, "independent_groups": 20,
@@ -864,6 +1005,9 @@ def _reference_endpoint_stability(results, records, gates, molecules, groups, ba
 
 def reference_extension_candidates(results, inference, config):
     settings = config.get("physical", {})
+    if inference.get("protocol")=="paired_delta_v2":
+        prefixes=settings["reference_hf_prefixes"]
+        return {m:next(x for x in prefixes if x>n) for m,n in inference.get("needs_reference",{}).items() if n<max(prefixes)}
     raw_prefixes = settings.get("reference_hf_prefixes")
     prefixes = [int(x) for x in raw_prefixes] if raw_prefixes is not None else [int(settings.get("reference_hf", 512))]
     if len(prefixes) <= 1:

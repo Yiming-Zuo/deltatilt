@@ -5,15 +5,15 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from corrective_fusion.cli import parser
-from corrective_fusion.config import load_config, validate_physical_config
-from corrective_fusion.molecules import MOLECULE_LABELS, molecule_id, molecule_label
-from corrective_fusion.backends.prepare import MOLECULES, validate_frozen_identity
-from corrective_fusion.physical.calibration import CalibrationData, Candidate
-from corrective_fusion.physical.estimation import plan_sample_size
-from corrective_fusion.physical.statistics import Interval
-from corrective_fusion.physical_workflow import PhysicalWorkflow
-from corrective_fusion.runtime import random_stream
+from deltatilt.cli import parser
+from deltatilt.config import load_config, validate_physical_config
+from deltatilt.molecules import MOLECULE_LABELS, molecule_id, molecule_label
+from deltatilt.backends.prepare import MOLECULES, validate_frozen_identity
+from deltatilt.physical.calibration import CalibrationData, Candidate
+from deltatilt.physical.estimation import plan_sample_size
+from deltatilt.physical.statistics import Interval
+from deltatilt.physical_workflow import PhysicalWorkflow
+from deltatilt.runtime import random_stream
 
 
 @pytest.mark.parametrize("identity,label", list(MOLECULE_LABELS.items()))
@@ -31,7 +31,7 @@ def test_aliases_preserve_identity_and_cli_selection(identity, label):
 
 def test_labels_match_current_SM_without_changing_stable_seed_numbers(monkeypatch, tmp_path):
     assert MOLECULE_LABELS == {"D0":"MDEA", "F1":"1,2-BDO", "F2":"MMEA", "F3":"MMP", "F4":"DEG"}
-    import corrective_fusion.physical_workflow as module
+    import deltatilt.physical_workflow as module
     config = load_config(Path(__file__).resolve().parents[1] / "configs/example.json")
     class Store:
         costs = None
@@ -64,7 +64,7 @@ def test_new_names_use_same_registered_planning_parameters():
 
 def test_config_label_drift_rejected_and_panel_exports_labels():
     from test_panel_workflow import panel_fixture
-    from corrective_fusion.panel_workflow import evaluate_panel
+    from deltatilt.panel_workflow import evaluate_panel
     config=load_config(Path(__file__).resolve().parents[1] / "configs/physical.json")
     validate_physical_config(config)
     for row in config["molecules"]: assert row["label"] == molecule_label(row["id"])

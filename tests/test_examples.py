@@ -3,7 +3,7 @@ from itertools import product
 import numpy as np
 import torch
 
-from corrective_fusion.examples import AnalyticSystem
+from deltatilt.examples import AnalyticSystem
 
 
 def test_full_internal_coordinates_round_trip_and_cartesian_adapters():

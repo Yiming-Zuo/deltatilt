@@ -22,3 +22,4 @@ timer.dat
 *.npz
 *.npy
 .DS_Store
+/results/generated/

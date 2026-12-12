@@ -1,9 +1,6 @@
-# Corrective Fusion
+# DeltaTilt
 
-Research code for **Corrective Fusion of Low-Quality Foundation Model Views for Free Energy Estimation**.
-
-**A weaker model can be a stronger guide.**
-Corrective Fusion turns low-quality foundation-model views into sampling directions. Scarce high-fidelity evidence decides which to trust.
+Research code for **Conformational Free Energy Estimation Using Differences between Machine-Learning Potentials as Correction Directions**. Δ-tilting uses differences between machine-learning potentials to correct a sampling proposal. DFT data calibrate the correction and an independent validation sample determines adoption.
 
 ## Installation
 
@@ -53,8 +50,8 @@ The `root` directory supports `~`, `$VARIABLE` and `${VARIABLE}` expansion. Rela
 The default seed is `1024`. Changing it creates a new split or run. Resume with the same data and configuration. Inference calibration constants are separate from the run seed.
 
 ```bash
-corrective-fusion doctor configs/physical.json
-corrective-fusion training-jobs configs/aspirin.json
+deltatilt doctor configs/physical.json
+deltatilt training-jobs configs/aspirin.json
 ```
 
 These commands inspect inputs or list jobs without starting training or DFT.
@@ -74,16 +71,16 @@ Task indices start at 0; negative and out-of-range values are rejected before tr
 After the required replicas have matured:
 
 ```bash
-corrective-fusion predict-mechanism configs/aspirin.json --role ref
-corrective-fusion predict-mechanism configs/aspirin.json --role fit
-corrective-fusion predict-mechanism configs/3bpa.json --role ref
-corrective-fusion predict-mechanism configs/3bpa.json --role fit
-corrective-fusion mechanism-pivot --config configs/aspirin.json configs/3bpa.json
-corrective-fusion mechanism-fit --config configs/aspirin.json configs/3bpa.json
-corrective-fusion mechanism-calibrate --config configs/aspirin.json configs/3bpa.json
-corrective-fusion predict-mechanism configs/aspirin.json --role test
-corrective-fusion predict-mechanism configs/3bpa.json --role test
-corrective-fusion mechanism-confirm --config configs/aspirin.json configs/3bpa.json
+deltatilt predict-mechanism configs/aspirin.json --role ref
+deltatilt predict-mechanism configs/aspirin.json --role fit
+deltatilt predict-mechanism configs/3bpa.json --role ref
+deltatilt predict-mechanism configs/3bpa.json --role fit
+deltatilt mechanism-pivot --config configs/aspirin.json configs/3bpa.json
+deltatilt mechanism-fit --config configs/aspirin.json configs/3bpa.json
+deltatilt mechanism-calibrate --config configs/aspirin.json configs/3bpa.json
+deltatilt predict-mechanism configs/aspirin.json --role test
+deltatilt predict-mechanism configs/3bpa.json --role test
+deltatilt mechanism-confirm --config configs/aspirin.json configs/3bpa.json
 ```
 
 ## Molecular sampling and evaluation
@@ -91,10 +88,10 @@ corrective-fusion mechanism-confirm --config configs/aspirin.json configs/3bpa.j
 For 1,2-BDO:
 
 ```bash
-corrective-fusion prepare-physical "1,2-BDO" --output data/prepared/F1 --xtb "$XTB_EXECUTABLE"
-corrective-fusion train-flow configs/physical.json --molecule "1,2-BDO" --output outputs/flows/F1
+deltatilt prepare-physical "1,2-BDO" --output data/prepared/F1 --xtb "$XTB_EXECUTABLE"
+deltatilt train-flow configs/physical.json --molecule "1,2-BDO" --output outputs/flows/F1
 python evaluate.py configs/physical.json --molecule "1,2-BDO" --output outputs/physical
-corrective-fusion summarize configs/physical.json --input outputs/physical/panel-results.json
+deltatilt summarize configs/physical.json --input outputs/physical/panel-results.json
 ```
 
 Use `configs/development.json` with `--molecule MDEA` for development. Omit `--molecule` to evaluate the full confirmation panel. Add `--resume` to continue a compatible run.
@@ -102,9 +99,18 @@ Use `configs/development.json` with `--molecule MDEA` for development. Omit `--m
 ## Example and tests
 
 ```bash
-corrective-fusion demo --config configs/example.json --output outputs/example
+deltatilt demo --config configs/example.json --output outputs/example
 pip install -e '.[test]'
 python -m pytest -q
+```
+
+## Reproduce the result figures
+
+The [results bundle](results/README.md) includes cleaned sample-level and unit-level exports in three data files, checks their numerical summaries, and redraws Figs. 5–8 and S1–S3 without installing the training or quantum-chemistry dependencies:
+
+```bash
+pip install -r results/requirements.txt
+python results/reproduce.py
 ```
 
 ## Structure
@@ -113,6 +119,7 @@ python -m pytest -q
 configs/                    task configurations
 src/corrective_fusion/      implementation and algorithm defaults
 tests/                      mathematical and workflow tests
+results/                    source data and standalone figure scripts
 environments/               external quantum-chemistry environments
 preprocess.py               data preparation
 train.py                    neural-potential training
@@ -125,4 +132,4 @@ This implementation uses [MACE](https://github.com/ACEsuit/mace), [normflows](ht
 
 ## License
 
-[MIT License](LICENSE) - Use this however you want. Make it your own.
+The core implementation uses the [MIT License](LICENSE). Adapted result-plotting scripts retain their [third-party licenses and attribution](results/licenses/README.md).

@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
-from corrective_fusion.physical.calibration import Candidate
-from corrective_fusion.physical.statistics import Interval
-from corrective_fusion.physical.inference import nested_adoption
-from corrective_fusion.physical_workflow import planning_outcome
+from deltatilt.physical.calibration import Candidate
+from deltatilt.physical.statistics import Interval
+from deltatilt.physical.inference import nested_adoption
+from deltatilt.physical_workflow import planning_outcome
 
 @pytest.mark.parametrize('failed', ['ss','mv','both'])
 def test_failed_fit_skips_planning_and_keeps_valid_nested_fallback(failed):

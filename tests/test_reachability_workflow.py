@@ -4,11 +4,11 @@ import json
 import numpy as np
 import pytest
 
-from corrective_fusion.config import load_config
-from corrective_fusion.examples import AnalyticDomain
-from corrective_fusion.runtime import atomic_json
-from corrective_fusion.sampling import BoxSplineFlow
-from corrective_fusion.reachability.workflow import (verify_run_reachability, finite_geometry_probe_witness,
+from deltatilt.config import load_config
+from deltatilt.examples import AnalyticDomain
+from deltatilt.runtime import atomic_json
+from deltatilt.sampling import BoxSplineFlow
+from deltatilt.reachability.workflow import (verify_run_reachability, finite_geometry_probe_witness,
                                          calibration_certificate_delta)
 
 

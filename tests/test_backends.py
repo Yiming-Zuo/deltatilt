@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 import torch
 
-from corrective_fusion.backends.coordinates import MolecularDomain, build_zmatrix, certify_interior_boxes, points_in_box
-from corrective_fusion.backends.potentials import AIMNet2Mean, MACEPotential
-from corrective_fusion.backends.psi4 import HFCalculationError, HFEnvironmentError, Psi4Config, Psi4Energy, classify_failure, qcschema_input
+from deltatilt.backends.coordinates import MolecularDomain, build_zmatrix, certify_interior_boxes, points_in_box
+from deltatilt.backends.potentials import AIMNet2Mean, MACEPotential
+from deltatilt.backends.psi4 import HFCalculationError, HFEnvironmentError, Psi4Config, Psi4Energy, classify_failure, qcschema_input
 
 
 def injected_preflight(config, contracts, folder):
@@ -207,7 +207,7 @@ def test_model_aliases_do_not_download(tmp_path):
 
 
 def test_aimnet_pinned_legacy_api_and_new_explicit_api(monkeypatch):
-    from corrective_fusion.backends.potentials import _load_aimnet_legacy
+    from deltatilt.backends.potentials import _load_aimnet_legacy
     calls = []
 
     class Model:
@@ -241,7 +241,7 @@ def test_aimnet_pinned_legacy_api_and_new_explicit_api(monkeypatch):
 
 
 def test_source_order_matches_dictionary(monkeypatch):
-    import corrective_fusion.backends.potentials as potentials
+    import deltatilt.backends.potentials as potentials
 
     class FakeSource:
         def __init__(self, path, numbers, device="cpu", name="aimnet2-mean"):
@@ -286,7 +286,7 @@ def test_strict_interior_box_uses_full_interval_constraints():
 
 def test_preparation_preserves_all_formal_identities_and_mapping(tmp_path):
     pytest.importorskip("rdkit")
-    from corrective_fusion.backends.prepare import MOLECULES, prepare_conformers, read_xyz
+    from deltatilt.backends.prepare import MOLECULES, prepare_conformers, read_xyz
 
     for molecule, (_, key, torsion) in MOLECULES.items():
         identity = prepare_conformers(molecule, tmp_path / molecule, count=1)
@@ -303,7 +303,7 @@ def test_preparation_preserves_all_formal_identities_and_mapping(tmp_path):
 
 @pytest.mark.parametrize("success", [True, False])
 def test_xtb_preparation_preserves_results_without_text_logs(tmp_path, monkeypatch, success):
-    from corrective_fusion.backends.prepare import optimize_xtb
+    from deltatilt.backends.prepare import optimize_xtb
 
     (tmp_path / "identity.json").write_text(json.dumps({"symbols": ["H"], "conformer_count": 1}))
     geometry = "1\ninterface fixture\nH 0 0 0\n"
@@ -336,7 +336,7 @@ def test_xtb_preparation_preserves_results_without_text_logs(tmp_path, monkeypat
 
 
 def test_xtb_reference_control_singlepoint_resume_and_failure(tmp_path, monkeypatch):
-    from corrective_fusion.backends.xtb import GFN2Energy, XTBFailure
+    from deltatilt.backends.xtb import GFN2Energy, XTBFailure
     executable = tmp_path / "xtb"
     executable.write_text("test interface")
     calls = []
@@ -396,7 +396,7 @@ def test_valid_torch_matches_numpy_and_preserves_frozen_box():
 
 def test_batched_mace_and_aimnet2_chunking_costs_and_autograd(tmp_path, monkeypatch):
     import types
-    import corrective_fusion.backends.potentials as potentials
+    import deltatilt.backends.potentials as potentials
 
     seen_compute_force = []
 
@@ -509,8 +509,8 @@ def test_batched_mace_and_aimnet2_chunking_costs_and_autograd(tmp_path, monkeypa
 
 
 def test_gpu4pyscf_backend_retries_caches_and_enforces_single_engine_lock(tmp_path):
-    from corrective_fusion.backends import GPU4PySCFConfig, GPU4PySCFEnergy, build_hf_backend
-    from corrective_fusion.backends.pyscf_gpu import gpu4pyscf_contract
+    from deltatilt.backends import GPU4PySCFConfig, GPU4PySCFEnergy, build_hf_backend
+    from deltatilt.backends.pyscf_gpu import gpu4pyscf_contract
 
     domain = MolecularDomain(ammonia_record())
     contracts = [gpu4pyscf_contract(domain.symbols, domain.reference, i) for i in range(4)]

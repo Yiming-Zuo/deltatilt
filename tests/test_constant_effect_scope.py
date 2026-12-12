@@ -2,12 +2,12 @@ from dataclasses import replace
 import json
 import numpy as np
 
-from corrective_fusion.constant_effect import (
+from deltatilt.constant_effect import (
     ProposalPartition, DeploymentState, DecisionGraph, BankNode,
     ProgramFailureCertificate, UniformProgramEnvelope,
     group_from_raw_banks, certify_constant_effect,
 )
-from corrective_fusion.mechanism.intervals import Interval as I
+from deltatilt.mechanism.intervals import Interval as I
 
 
 def continuous_partition():
@@ -51,7 +51,7 @@ def test_continuous_measure_does_not_upgrade_controlled_program_to_paper():
 
 def test_raw_runtime_adapter_rejects_a_partition_for_another_target(tmp_path):
     from test_constant_effect import write_runtime_interface_fixture
-    from corrective_fusion.constant_effect import prepare_constant_effect_request
+    from deltatilt.constant_effect import prepare_constant_effect_request
     run, primitive, _, _ = write_runtime_interface_fixture(tmp_path)
     payload = json.loads(primitive.read_text())
     payload["input_identity"] = {"domain": {"molecule": "wrong"},

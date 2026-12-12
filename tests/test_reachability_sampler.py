@@ -6,17 +6,17 @@ import numpy as np
 import pytest
 import torch
 
-from corrective_fusion.backends.coordinates import MolecularDomain
-from corrective_fusion.examples import AnalyticDomain
-from corrective_fusion.reachability.sampler import (
+from deltatilt.backends.coordinates import MolecularDomain
+from deltatilt.examples import AnalyticDomain
+from deltatilt.reachability.sampler import (
     UniformBox, split_uniform_box, uniform_partition_from_tree, validate_uniform_partition,
     enclose_antithetic_pair, classify_physical_box, _normal_cdf_bounds,
     _normal_quantile_bounds, _linear_intervals, _network_intervals,
     _spline_parameters, _rqs_interval, _softplus,
 )
-from corrective_fusion.mechanism.intervals import Interval as I
-from corrective_fusion.sampling.flow import BoxSplineFlow
-from corrective_fusion.sampling.rejection import FrozenBase
+from deltatilt.mechanism.intervals import Interval as I
+from deltatilt.sampling.flow import BoxSplineFlow
+from deltatilt.sampling.rejection import FrozenBase
 from test_backends import ammonia_record
 
 
@@ -144,7 +144,7 @@ def test_unknown_transport_or_layer_cannot_inherit_native_certificate():
     with pytest.raises(TypeError, match="原生"):
         enclose_antithetic_pair(pretend, UniformBox.unit(base.uniform_dimension))
     base.flow.layers.append(torch.nn.Identity())
-    with pytest.raises(TypeError, match="区间规则"):
+    with pytest.raises(TypeError, match="flow 层类型不支持当前区间运算"):
         enclose_antithetic_pair(base, UniformBox.unit(base.uniform_dimension))
 
 

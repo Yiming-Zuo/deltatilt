@@ -17,8 +17,8 @@ def run_diagnostics(calibration, dictionary, opt_bank, base_mass, main_candidate
     if not {"base", "ss", "mv"}.issubset(main_candidates):
         raise ValueError("诊断必须保留三个冻结候选，包含未采用的 MV")
     measure = settings.get("energy_measure")
-    if measure != "hf_target":
-        raise ValueError("energy-fitting 使用 HF 目标测度加权；配置必须显式对应")
+    if measure not in ("q0","hf_target"):
+        raise ValueError("energy-fitting 需要有效的显式拟合测度")
     destination = Path(out)
     destination.mkdir(parents=True, exist_ok=True)
     progress = progress or (lambda message: None)
@@ -63,7 +63,11 @@ def run_diagnostics(calibration, dictionary, opt_bank, base_mass, main_candidate
     def source_query(y, ids=None, role=None, required=(0, 1, 2, 3)):
         return queries.source_query(y, ids, "research_diagnostics_sources", required)
 
-    manager = BankManager(base, destination/"banks", seed, code, group, bank_settings, boxes, source_query)
+    if settings.get("inference_protocol")=="paired_delta_v2":
+        from .delta_bank import DeltaBankManager
+        manager = DeltaBankManager(base,destination/"banks",seed,code,group,bank_settings,None,source_query)
+    else:
+        manager = BankManager(base, destination/"banks", seed, code, group, bank_settings, boxes, source_query)
     dictionary_path = destination/"banks"/"dictionary.json"
     frozen_dictionary = json_value(dictionary.to_dict())
     if dictionary_path.exists() and json.loads(dictionary_path.read_text(encoding="utf-8")) != frozen_dictionary:

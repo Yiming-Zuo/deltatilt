@@ -62,13 +62,15 @@
     }
   },
   "hf": {
-    "python": "${PSI4_PYTHON}",
-    "workers": 6,
-    "threads": 4,
+    "python": "${GPU4PYSCF_PYTHON}",
+    "workers": 8,
+    "threads": 1,
     "memory_gib": 8,
     "timeout_seconds": 7200,
-    "version": "1.10.2",
-    "tight": false
+    "version": "2.15.1",
+    "tight": false,
+    "backend": "gpu4pyscf",
+    "auxbasis": "def2-universal-jkfit"
   },
   "xtb": {
     "executable": "${XTB_EXECUTABLE}",
@@ -103,13 +105,7 @@
     "production": 512,
     "dictionary_points": 4096,
     "rbf_centers": 128,
-    "bank_prefixes": [
-      262144,
-      524288,
-      1048576,
-      2097152,
-      4194304
-    ],
+    "bank_prefixes": [262144],
     "source_order": [
       "off23_large",
       "off23_medium",
@@ -141,8 +137,8 @@
       7
     ],
     "folds": 4,
-    "newton_steps": 12,
-    "backtracking_trials": 8,
+    "solver_gap_tolerance": 1e-6,
+    "solver_max_steps": 1200,
     "l1_radius": 2,
     "minimum_gain": 0.05,
     "n_star_menu": [
@@ -167,8 +163,10 @@
     ],
     "reference_pilot": 256,
     "reference_cheap": 262144,
+    "reference_normalizer_points": 1048576,
     "reference_mode": "nested_control_variate",
-    "reference_control": "gfn2-xtb",
+    "inference_protocol": "paired_delta_v2",
+    "reference_control": "pilot_four_source",
     "interval_branch": "general",
     "constant_point_tolerance": 0.002,
     "range_certificate": null,
@@ -204,7 +202,7 @@
       "equal_energy",
       "stacking"
     ],
-    "energy_measure": "hf_target"
+    "energy_measure": "q0"
   },
   "device": "cpu",
   "threads": 4,

@@ -4,12 +4,12 @@ import math
 import numpy as np
 import pytest
 
-from corrective_fusion.panel import (
+from deltatilt.panel import (
     RunCertificate, betting_upper, bias_gate, constant_variance_gate,
     graph_time_upper, halfwidth_gate, paired_cost_gate, rejection_moments,
     summarize_panel,
 )
-from corrective_fusion.runtime import CostLedger, RunError, RunStore, critical_path, random_stream
+from deltatilt.runtime import CostLedger, RunError, RunStore, critical_path, random_stream
 
 
 def test_resume_keeps_frozen_results_and_failed_stage(tmp_path):
@@ -89,7 +89,7 @@ def test_paired_cost_test_and_rejection_two_levels():
 
 
 def test_time_moment_upper_bounds_compose_without_jensen_on_bounds():
-    from corrective_fusion.panel import exponential_time_moments
+    from deltatilt.panel import exponential_time_moments
     first, second = graph_time_upper([exponential_time_moments(1, 0)])
     assert first >= 1 and second >= 1
     mean_upper, second_upper = graph_time_upper([(10, 2)])
@@ -120,7 +120,7 @@ def test_panel_uses_ratio_of_means_and_mean_times_before_log():
 
 
 def test_interrupted_stage_requires_explicit_resume_and_keeps_dependencies(tmp_path):
-    from corrective_fusion.runtime import atomic_json
+    from deltatilt.runtime import atomic_json
     with RunStore(tmp_path, {"seed": 7}) as store:
         store.stage("first", lambda: {"value": 1})
         store.manifest["stages"]["second"] = {"status": "running", "attempts": 1, "dependencies": ["first"]}

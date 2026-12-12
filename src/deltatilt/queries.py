@@ -262,6 +262,14 @@ class QueryRunner:
             raise RunError("control_missing", "嵌套控制变量参考需要实际廉价势接口")
         if self.anchor is None:
             raise RunError("anchor_missing", "控制变量不能先于公共能量锚点")
+        if len(self.sources)>3 and self.control is self.sources[3]:
+            if "control_kcal_mol" not in self.anchor:
+                a=np.asarray([self.anchor["y"]])
+                self.anchor["control_kcal_mol"]=float(self.source_query(a,role="reference_control_anchor",required=(3,))[3][0]*self.rt)
+                atomic_json(self.directory/"energy_anchor.json",self.anchor)
+            values=self.source_query(y,role=role,required=(3,))[3]*self.rt
+            self.usage["control_requests"]+=len(y)
+            return values,-(values-self.anchor["control_kcal_mol"])/self.rt+self.domain.log_jacobian(y),dict(self.last_source_request)
         if "control_kcal_mol" not in self.anchor:
             a = np.asarray([self.anchor["y"]])
             values, _ = self._evaluate(self.control, self.domain.to_cartesian(a), "control_anchor", "control")

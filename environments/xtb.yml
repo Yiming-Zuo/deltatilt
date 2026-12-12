@@ -1,4 +1,4 @@
-name: corrective-fusion-xtb
+name: deltatilt-xtb
 channels:
   - conda-forge
 dependencies:

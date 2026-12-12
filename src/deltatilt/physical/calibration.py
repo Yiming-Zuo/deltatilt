@@ -7,10 +7,19 @@ import time
 import math
 from pathlib import Path
 import numpy as np
-from scipy.linalg import solve
-from scipy.special import logsumexp
 
 from .dictionary import Dictionary, TEMPERATURES
+
+
+def _logsumexp1d(values) -> float:
+    """Fast 1-D pure-NumPy logsumexp (matches scipy.special.logsumexp without array_api overhead)."""
+    arr = np.asarray(values, dtype=float)
+    if arr.size == 0:
+        return -math.inf
+    max_val = float(np.max(arr))
+    if not math.isfinite(max_val):
+        return max_val
+    return max_val + math.log(float(np.sum(np.exp(arr - max_val))))
 
 
 @dataclass
@@ -135,7 +144,7 @@ def project_l1(x, radius=2.0):
 
 
 def _weighted_moments(phi, logs):
-    log_total = logsumexp(logs)
+    log_total = _logsumexp1d(logs)
     probability = np.exp(logs-log_total)
     if np.any(probability == 0):
         raise FloatingPointError("归一化矩权重下溢；不删除该点或裁剪HF权重")
@@ -146,19 +155,20 @@ def _weighted_moments(phi, logs):
 
 
 class RiskObjective:
-    def __init__(self, phi, region, log_weights, bank_phi, bank_region, quota, rho):
+    def __init__(self, phi, region, log_weights, bank_phi, bank_region, quota, rho, *, regional_bank=None):
         self.phi, self.bank_phi = np.asarray(phi), np.asarray(bank_phi)
         self.region, self.bank_region = np.asarray(region), np.asarray(bank_region)
         self.log_weights = np.asarray(log_weights)
         self.quota, self.rho = quota, rho
         self.regional = []
         for r in (0, 1):
-            x, b = self.phi[self.region == r], self.bank_phi[self.bank_region == r]
+            x = self.phi[self.region == r]
+            b = self.bank_phi[self.bank_region == r] if regional_bank is None else regional_bank[r]
             w = self.log_weights[self.region == r]
             if len(x) < 2 or len(b) < 2:
                 raise ValueError("每个训练区域及优化 bank 至少需要两个点")
             w = w-np.max(w)
-            self.regional.append((x, b, w, logsumexp(w)-np.log(len(w))))
+            self.regional.append((x, b, w, _logsumexp1d(w)-np.log(len(w))))
 
     def evaluate(self, alpha, derivatives=True):
         log_k, grads, hessians = [], [], []
@@ -171,10 +181,10 @@ class RiskObjective:
                 grads.append(mb-ma)
                 hessians.append(ca+cb)
             else:
-                norm_a, norm_b = logsumexp(la), logsumexp(lb)
+                norm_a, norm_b = _logsumexp1d(la), _logsumexp1d(lb)
             log_k.append(norm_a-np.log(len(bank))+norm_b-np.log(len(phi))-2*log_I)
         logs = np.asarray(log_k)+np.log([1-self.quota, self.quota])
-        log_d = logsumexp(logs)
+        log_d = _logsumexp1d(logs)
         value = float(log_d+self.rho*np.dot(alpha[1:129], alpha[1:129]))
         if not derivatives:
             return value
@@ -185,11 +195,28 @@ class RiskObjective:
         hessian[np.arange(1, 129), np.arange(1, 129)] += 2*self.rho
         return value, gradient, hessian
 
+    def value_gradient(self, alpha):
+        logs, grads = [], []
+        for phi, bank, log_w, log_I in self.regional:
+            a = -bank @ alpha
+            b = 2*log_w + phi @ alpha
+            la, lb = _logsumexp1d(a), _logsumexp1d(b)
+            logs.append(la-np.log(len(a))+lb-np.log(len(b))-2*log_I)
+            pb, pa = np.exp(b-lb), np.exp(a-la)
+            if np.any(pb == 0) or np.any(pa == 0):
+                raise FloatingPointError("归一化矩权重下溢；不删除该点或裁剪HF权重")
+            grads.append(pb @ phi - pa @ bank)
+        logits = np.array(logs) + np.log([1-self.quota, self.quota])
+        f = _logsumexp1d(logits)
+        gradient = np.exp(logits-f) @ np.asarray(grads)
+        gradient[1:129] += 2*self.rho*alpha[1:129]
+        return float(f+self.rho*(alpha[1:129]@alpha[1:129])), gradient
+
 
 class EnergyObjective:
 
     def __init__(self, phi, residual, log_importance, rho):
-        weights = np.exp(np.asarray(log_importance)-logsumexp(log_importance))
+        weights = np.exp(np.asarray(log_importance)-_logsumexp1d(log_importance))
         if np.any(weights == 0) or not np.isfinite(weights).all():
             raise FloatingPointError("HF目标校准权重下溢或非有限")
         phi, residual = np.asarray(phi), np.asarray(residual)
@@ -198,6 +225,12 @@ class EnergyObjective:
         self.weights, self.rho = weights, rho
         self.hessian = 2*(self.phi.T*weights) @ self.phi
         self.hessian[np.arange(1, 129), np.arange(1, 129)] += 2*rho
+        self.linear = self.phi.T @ (self.weights*self.residual)
+        self.constant = float(self.weights @ (self.residual**2))
+
+    def value_gradient(self, alpha):
+        h_alpha = self.hessian @ alpha
+        return float(self.constant + alpha @ (.5*h_alpha-2*self.linear)), h_alpha-2*self.linear
 
     def evaluate(self, alpha, derivatives=True):
         error = self.phi @ alpha-self.residual
@@ -209,33 +242,55 @@ class EnergyObjective:
         return value, gradient, self.hessian
 
 
-def fit_newton(objective, size, *, max_steps=12):
+def fit_newton(objective, size, *, max_steps=1200):
+    """Compatibility entry point for monotone accelerated projected gradients on the l1 ball."""
     alpha = np.zeros(size)
-    record = {"steps": 0, "backtracks": 0, "status": "iteration_limit"}
+    y = alpha.copy()
+    momentum = 1.
+    lipschitz = 1.
+    def value_gradient(x):
+        if hasattr(objective, "value_gradient"):
+            return objective.value_gradient(x)
+        return objective.evaluate(x)[:2]
+    value, grad = value_gradient(alpha)
+    record = {"steps": 0, "backtracks": 0, "status": "iteration_limit", "solver":"projected_gradient_gap_v2"}
     for step in range(max_steps):
-        value, gradient, hessian = objective.evaluate(alpha)
-        direction = solve(hessian+1e-10*np.eye(size), gradient, assume_a="pos", check_finite=True)
-        delta = project_l1(alpha-direction)-alpha
-        record["steps"] = step+1
-        if np.linalg.norm(delta) <= 1e-8:
+        gap = max(0., float(grad@alpha + 2*np.max(abs(grad))))
+        if gap <= 1e-6:
             record["status"] = "converged"
             break
-        accepted = False
-        for j in range(8):
-            trial = project_l1(alpha+2.0**(-j)*delta)
-            record["backtracks"] += 1
-            if objective.evaluate(trial, derivatives=False) <= value+1e-12:
-                alpha, accepted = trial, True
+        fy, gy = value_gradient(y) if not np.array_equal(y, alpha) else (value, grad)
+        for _ in range(50):
+            trial = project_l1(y-gy/lipschitz)
+            delta = trial-y
+            ft, gt = value_gradient(trial)
+            if ft <= fy + gy@delta + .5*lipschitz*(delta@delta) + 1e-13:
                 break
-        if not accepted:
-            record["status"] = "stalled"
+            lipschitz *= 2
+            record["backtracks"] += 1
+        else:
+            record["status"] = "line_search_failed"
             break
-    record["objective"] = objective.evaluate(alpha, derivatives=False)
+        record["steps"] = step+1
+        if ft > value+1e-13:
+            y, momentum = alpha.copy(), 1.
+            continue
+        new_momentum=(1+math.sqrt(1+4*momentum**2))/2
+        y=trial+(momentum-1)/new_momentum*(trial-alpha)
+        alpha, value, grad, momentum = trial, ft, gt, new_momentum
+        lipschitz=max(1e-10,lipschitz*.9)
+    record.update(objective=float(value),duality_gap=max(0.,float(grad@alpha+2*np.max(abs(grad)))))
+    if record["duality_gap"] <= 1e-6:
+        record["status"] = "converged"
     return alpha, record
 
 
-def stratified_empirical_risk(phi, region, log_weights, bank_phi, bank_region, alpha, k):
-    log_I, ratios = [], []
+def stratified_empirical_risk(
+    phi, region, log_weights, bank_phi, bank_region, alpha, k, *, estimator="squared_diff"
+):
+    if estimator not in ("squared_diff", "second_moment"):
+        raise ValueError(f"未知风险估计量: {estimator}")
+    log_I, chi2 = [], []
     for r in (0, 1):
         rows, banks = np.asarray(region) == r, np.asarray(bank_region) == r
         if not rows.any() or not banks.any():
@@ -243,15 +298,22 @@ def stratified_empirical_risk(phi, region, log_weights, bank_phi, bank_region, a
         w = log_weights[rows]
         shift = float(np.max(w))
         centered = w-shift
-        li_centered = logsumexp(centered)-np.log(len(w))
+        li_centered = _logsumexp1d(centered)-np.log(len(w))
         li = shift+li_centered
-        lz = logsumexp(-bank_phi[banks] @ alpha)-np.log(banks.sum())
-        lk_centered = lz+logsumexp(2*centered+phi[rows] @ alpha)-np.log(len(w))
+        t_rows = phi[rows] @ alpha
+        lz = _logsumexp1d(-bank_phi[banks] @ alpha)-np.log(banks.sum())
+        lk_centered = lz+_logsumexp1d(2*centered+t_rows)-np.log(len(w))
+        moment = float(np.exp(lk_centered-2*li_centered))
+        if estimator == "squared_diff":
+            ls_mean = _logsumexp1d(-t_rows)-np.log(len(w))-lz
+            chi2_r = max(0.0, moment-2.0+float(np.exp(ls_mean)))
+        else:
+            chi2_r = moment-1.0
         log_I.append(li)
-        ratios.append(float(np.exp(lk_centered-2*li_centered)))
-    p = float(np.exp(log_I[0]-logsumexp(log_I)))
+        chi2.append(chi2_r)
+    p = float(np.exp(log_I[0]-_logsumexp1d(log_I)))
     quota = k/8
-    return p*p*(1-p)**2*((ratios[0]-1)/quota+(ratios[1]-1)/(1-quota))
+    return p*p*(1-p)**2*(chi2[0]/quota+chi2[1]/(1-quota))
 
 
 def folds_by_region(region, sample_ids):
@@ -273,7 +335,7 @@ class _SearchCheckpoint:
         if self.path is None:
             return
         self.path.mkdir(parents=True, exist_ok=True)
-        meta = json.loads(json.dumps({"algorithm": "projected_newton_12x8_v1", "dictionary": dictionary.to_dict(),
+        meta = json.loads(json.dumps({"algorithm": "projected_gradient_gap_v2_energy_cv", "risk_estimator": "squared_diff", "dictionary": dictionary.to_dict(),
                                     "grid": vars(grid), "variants": variants, "energy_measure": energy_measure,
                                     "data_role": data.role, "bank_role": bank.role}))
         arrays = {prefix+key: np.asarray(getattr(obj, key)) for prefix, obj in (("cal_", data), ("bank_", bank))
@@ -328,15 +390,18 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
     if base_mass.shape != (2,) or np.any(base_mass <= 0) or np.sum(base_mass) > 1+1e-12:
         raise ValueError("A_R(0) 必须是 q_pre 下的正区域质量")
     grid = SearchGrid() if grid is None else grid
-    if "energy" in variants and energy_measure != "hf_target":
-        raise ValueError("energy-fitting 的测度须显式指定 hf_target")
+    if "energy" in variants and energy_measure not in ("q0", "hf_target"):
+        raise ValueError("energy-fitting 需要显式指定 q0 或历史 hf_target")
     checkpoint = _SearchCheckpoint(checkpoint_path, data, opt_bank, dictionary, base_mass, grid, variants, energy_measure)
     folds = folds_by_region(data.region, data.sample_ids)
     log_w = data.log_f-data.log_pre+np.log(base_mass[data.region])
     query_fractions = np.bincount(data.region, minlength=2)/len(data.region)
     log_energy_weights = log_w-np.log(query_fractions[data.region])
+    if energy_measure == "q0":
+        log_energy_weights = np.log(base_mass[data.region]/query_fractions[data.region])
     blocks = dictionary.blocks(data.y, data.source_u, data.log_pre, data.log_jac, data.region)
-    bank_blocks = dictionary.blocks(opt_bank.y, opt_bank.source_u, opt_bank.log_pre, opt_bank.log_jac, opt_bank.region)
+    bank_blocks = (dictionary.blocks(opt_bank.y, opt_bank.source_u, opt_bank.log_pre, opt_bank.log_jac, opt_bank.region)
+                   if any(v!="energy" or energy_measure!="q0" for v in variants) else None)
     empty, bank_empty = np.zeros((len(data.y), 0)), np.zeros((len(opt_bank.y), 0))
     base_scores = []
     for k in grid.quota_numerators:
@@ -359,10 +424,13 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
             cache_key = None
             phi = bp = None
             for item_index, (source, beta, bw, rho, k) in enumerate(grid.items()):
+                if variant=="energy" and energy_measure=="q0" and k!=4:
+                    continue
                 key = source, beta, bw
                 if key != cache_key:
                     phi = Dictionary.assemble(blocks, source, beta, bw, variant)
-                    bp = Dictionary.assemble(bank_blocks, source, beta, bw, variant)
+                    bp = (Dictionary.assemble(bank_blocks, source, beta, bw, variant)
+                          if variant!="energy" or energy_measure!="q0" else None)
                     cache_key = key
                 fits, scores, reports = [], [], []
                 for f in range(4):
@@ -384,7 +452,15 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
                             objective = (EnergyObjective(phi[train], (data.log_pre-data.log_f)[train], log_energy_weights[train], rho)
                                          if variant == "energy" else RiskObjective(phi[train], data.region[train], log_w[train], bp, opt_bank.region, k/8, rho))
                             alpha, record = fit_newton(objective, phi.shape[1])
-                            score = stratified_empirical_risk(phi[test], data.region[test], log_w[test], bp, opt_bank.region, alpha, k)
+                            if record["status"] != "converged":
+                                raise ValueError(f"solver_{record['status']}: duality gap={record['duality_gap']}")
+                            if variant=="energy" and energy_measure=="q0":
+                                residual = data.log_pre-data.log_f-phi@alpha
+                                wt = np.exp(log_energy_weights)
+                                intercept = np.average(residual[train], weights=wt[train])
+                                score = float(np.average((residual[test]-intercept)**2,weights=wt[test]))
+                            else:
+                                score = stratified_empirical_risk(phi[test], data.region[test], log_w[test], bp, opt_bank.region, alpha, k)
                         if not np.isfinite(score):
                             raise ValueError("非有限校准风险")
                         if saved is None:
@@ -416,7 +492,8 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
                 continue
             (score, source, beta, bw, rho, k), fits, reports = best
             phi = Dictionary.assemble(blocks, source, beta, bw, variant)
-            bp = Dictionary.assemble(bank_blocks, source, beta, bw, variant)
+            bp = (Dictionary.assemble(bank_blocks, source, beta, bw, variant)
+                  if variant!="energy" or energy_measure!="q0" else None)
             audit["attempted_fits"] += 1
             checkpoint_key = f"{variant}/{source}/{beta}/{bw}/{rho}/{k}/refit"
             saved = checkpoint.get(checkpoint_key)
@@ -434,6 +511,8 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
                     objective = (EnergyObjective(phi, data.log_pre-data.log_f, log_energy_weights, rho)
                                  if variant == "energy" else RiskObjective(phi, data.region, log_w, bp, opt_bank.region, k/8, rho))
                     alpha, record = fit_newton(objective, phi.shape[1])
+                    if record["status"] != "converged":
+                        raise ValueError(f"solver_{record['status']}: duality gap={record['duality_gap']}")
                     checkpoint.put(checkpoint_key, status="completed", alpha=alpha.tolist(), solver=record, score=score,
                                    wall_seconds=time.perf_counter()-fit_start, cpu_seconds=time.process_time()-fit_cpu)
                 output[variant] = Candidate(variant, alpha, source, beta, bw, rho, k, variant, score, fold_alpha=fits, solver={"refit": record, "folds": reports})

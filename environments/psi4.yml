@@ -1,4 +1,4 @@
-name: corrective-fusion-qm
+name: deltatilt-qm
 channels:
   - conda-forge
 dependencies:

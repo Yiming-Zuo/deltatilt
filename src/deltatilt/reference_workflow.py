@@ -336,7 +336,106 @@ def _outer_mean(lower_values, upper_values, certified_range, delta):
     return Interval(lci.low, uci.high, status)
 
 
-def _control_interval(g_low, g_high, h_low, h_high, b, g_range, h_range, allocation):
+def _paired_residual_range(label, component_index, c, g_range, h_range, ranges):
+    """Derive certified outward range for g_j(x) - c * h_j(x) from optional provenance-bound certificates."""
+    if not ranges or ("paired_log_ratio_bounds" not in ranges and "paired_residual_bounds" not in ranges):
+        return None
+    with _IV_LOCK:
+        old = mp.iv.prec
+        try:
+            mp.iv.prec = 128
+            g_iv = mp.iv.mpf([float(g_range[0]), float(g_range[1])])
+            h_iv = mp.iv.mpf([float(h_range[0]), float(h_range[1])])
+            c_iv = mp.iv.mpf(float(c))
+            mink = g_iv - c_iv * h_iv
+            lo, hi = float(mink.a), float(mink.b)
+
+            if "paired_log_ratio_bounds" in ranges:
+                plr = np.asarray(ranges["paired_log_ratio_bounds"], dtype=float)
+                if plr.shape != (2, 2) or not np.isfinite(plr).all() or np.any(plr[:, 0] > plr[:, 1]):
+                    raise ValueError("paired_log_ratio_bounds 需要两区域的有限上下界")
+                if label in ("I/0", "I/1"):
+                    region = int(label[-1])
+                    power = 1
+                elif label.startswith("K/") and label.rsplit("/", 1)[-1] in ("0", "1"):
+                    region = int(label.rsplit("/", 1)[-1])
+                    power = 2
+                else:
+                    raise ValueError(f"无法为未知组件标签 {label} 推导配对对数比范围")
+                delta_iv = mp.iv.mpf([float(plr[region, 0]), float(plr[region, 1])])
+                from_g = g_iv * (mp.iv.mpf(1) - c_iv * mp.iv.exp(-power * delta_iv))
+                from_h = h_iv * (mp.iv.exp(power * delta_iv) - c_iv)
+                # Outside region R both g and h are identically zero, so 0 is always reachable on Omega.
+                g_lo_z, g_hi_z = min(0.0, float(from_g.a)), max(0.0, float(from_g.b))
+                h_lo_z, h_hi_z = min(0.0, float(from_h.a)), max(0.0, float(from_h.b))
+                lo = max(lo, g_lo_z, h_lo_z)
+                hi = min(hi, g_hi_z, h_hi_z)
+
+            if "paired_residual_bounds" in ranges:
+                prb = ranges["paired_residual_bounds"]
+                if isinstance(prb, dict):
+                    bounds_arr = np.asarray(prb["bounds"], dtype=float)
+                    raw_scale = prb.get("scale", 1.0)
+                    if np.ndim(raw_scale) == 0:
+                        beta_val = float(raw_scale)
+                    else:
+                        beta_val = float(np.asarray(raw_scale, dtype=float)[component_index])
+                else:
+                    bounds_arr = np.asarray(prb, dtype=float)
+                    beta_val = 1.0
+                if bounds_arr.ndim != 2 or bounds_arr.shape[1] != 2 or component_index >= len(bounds_arr):
+                    raise ValueError("paired_residual_bounds 形状与冻结组件标签不匹配")
+                row = bounds_arr[component_index]
+                if not np.isfinite(row).all() or row[0] > row[1] or not math.isfinite(beta_val):
+                    raise ValueError("paired_residual_bounds 必须为有限合法区间")
+                aff = mp.iv.mpf([float(row[0]), float(row[1])]) + (mp.iv.mpf(beta_val) - c_iv) * h_iv
+                lo = max(lo, float(aff.a))
+                hi = min(hi, float(aff.b))
+
+            if lo > hi:
+                raise RunError("reference_range_contradicted", "配对控制残差范围证书与原始范围不相交")
+            return (float(np.nextafter(lo, -np.inf)), float(np.nextafter(hi, np.inf)))
+        finally:
+            mp.iv.prec = old
+
+
+def _paired_residual_observations(hf, density_bounds_hf, label, component_index, c):
+    """Compute tight outward observation bounds on g_j(x_i) - c*h_j(x_i) sharing density denominator."""
+    (rl, ql), (ru, qu) = density_bounds_hf
+    n = len(hf["region"])
+    low = np.zeros(n, dtype=float)
+    high = np.zeros(n, dtype=float)
+    if label in ("I/0", "I/1"):
+        target_region = int(label[-1])
+        state_idx = None
+    elif label.startswith("K/") and label.rsplit("/", 1)[-1] in ("0", "1"):
+        target_region = int(label.rsplit("/", 1)[-1])
+        state_idx = (component_index - 2) // 2
+    else:
+        return None
+    with _IV_LOCK:
+        old = mp.iv.prec
+        try:
+            mp.iv.prec = 128
+            c_iv = mp.iv.mpf(float(c))
+            for row in np.flatnonzero(hf["region"] == target_region):
+                logf = mp.iv.mpf(float(hf["hf_log_f"][row]))
+                logh = mp.iv.mpf(float(hf["control_log_f"][row]))
+                logr = mp.iv.mpf([float(rl[row]), float(ru[row])])
+                if state_idx is None:
+                    val = (mp.iv.exp(logf) - c_iv * mp.iv.exp(logh)) * mp.iv.exp(-logr)
+                else:
+                    logq = mp.iv.mpf([float(ql[row, state_idx]), float(qu[row, state_idx])])
+                    val = (mp.iv.exp(2 * logf) - c_iv * mp.iv.exp(2 * logh)) * mp.iv.exp(-(logq + logr))
+                iv = _iv_interval(val)
+                low[row], high[row] = iv.low, iv.high
+        finally:
+            mp.iv.prec = old
+    return low, high
+
+
+def _control_interval(g_low, g_high, h_low, h_high, b, g_range, h_range, allocation,
+                      *, residual_range=None, first_bounds=None):
     direct = _outer_mean(g_low, g_high, g_range, allocation)
     if h_low is None:
         return direct
@@ -344,10 +443,22 @@ def _control_interval(g_low, g_high, h_low, h_high, b, g_range, h_range, allocat
     if b == 0 or M == n:
         return direct
     c = b * (1 - n / M)
-    first_low = g_low - np.maximum(c * h_low[:n], c * h_high[:n])
-    first_high = g_high - np.minimum(c * h_low[:n], c * h_high[:n])
+    if first_bounds is not None:
+        first_low, first_high = first_bounds
+    else:
+        first_low = g_low - np.maximum(c * h_low[:n], c * h_high[:n])
+        first_high = g_high - np.minimum(c * h_low[:n], c * h_high[:n])
     first_range = (g_range[0] - max(c * h_range[0], c * h_range[1]),
                    g_range[1] - min(c * h_range[0], c * h_range[1]))
+    if residual_range is not None:
+        r_lo, r_hi = map(float, residual_range)
+        if not math.isfinite(r_lo) or not math.isfinite(r_hi) or r_lo > r_hi:
+            raise ValueError("配对控制残差范围证书必须为有限合法区间")
+        inter_lo = max(first_range[0], r_lo)
+        inter_hi = min(first_range[1], r_hi)
+        if inter_lo > inter_hi:
+            raise RunError("reference_range_contradicted", "配对控制残差范围证书与独立范围不相交")
+        first_range = (float(np.nextafter(inter_lo, -np.inf)), float(np.nextafter(inter_hi, np.inf)))
     second_low = np.minimum(c * h_low[n:], c * h_high[n:])
     second_high = np.maximum(c * h_low[n:], c * h_high[n:])
     second_range = sorted((c * h_range[0], c * h_range[1]))
@@ -387,6 +498,15 @@ def _read_ranges(settings, states, queries, *, use_control=True):
                         result = _iv_interval(mp.iv.mpf([float(lower), float(upper)]) + shift)
                         translated.append([result.low, result.high])
                     value[field] = translated
+                if use_control and "paired_log_ratio_bounds" in value:
+                    value["absolute_paired_log_ratio_bounds"] = value["paired_log_ratio_bounds"]
+                    diff_shift = (mp.iv.mpf(float(queries.anchor["hf_kcal_mol"]))
+                                  - mp.iv.mpf(float(queries.anchor["control_kcal_mol"]))) / mp.iv.mpf(float(queries.rt))
+                    translated_plr = []
+                    for lower, upper in value["paired_log_ratio_bounds"]:
+                        result = _iv_interval(mp.iv.mpf([float(lower), float(upper)]) + diff_shift)
+                        translated_plr.append([result.low, result.high])
+                    value["paired_log_ratio_bounds"] = translated_plr
             finally:
                 mp.iv.prec = old
         value["energy_anchor_kcal_mol"] = queries.anchor["hf_kcal_mol"]
@@ -823,6 +943,13 @@ def _range_identity_issues(ranges, base, queries, labels, *, use_control=True):
             issues.append("reference_range_identity_mismatch:labels")
         if json_value(ranges.get("reference_mixture")) != {"base": 0.75, "adopted": 0.25}:
             issues.append("reference_range_identity_mismatch:reference_mixture")
+    if use_control and ("paired_log_ratio_bounds" in ranges or "paired_residual_bounds" in ranges):
+        if (json_value(ranges.get("reference_mixture")) != {"base": 0.75, "adopted": 0.25}
+                and "reference_range_identity_mismatch:reference_mixture" not in issues):
+            issues.append("reference_range_identity_mismatch:reference_mixture")
+        if ("paired_residual_bounds" in ranges and ranges.get("labels") != labels
+                and "reference_range_identity_mismatch:labels" not in issues):
+            issues.append("reference_range_identity_mismatch:labels")
     return issues
 
 
@@ -1115,6 +1242,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
         atomic_npz(look_dir / "raw_integrands.npz", **raw_arrays)
         ranges = _read_ranges(settings, all_states, queries, use_control=use_control)
         errors, raw_intervals, kernel_intervals = [], None, None
+        has_paired_cert = False
         range_issues = _range_identity_issues(ranges, base, queries, labels, use_control=use_control)
         errors.extend(range_issues)
         if main_failure is not None:
@@ -1138,9 +1266,23 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
             hr = np.asarray(ranges["h"], float) if use_control else None
             if gr.shape != (len(labels), 2) or (use_control and hr.shape != gr.shape):
                 raise ValueError("参考g/h范围数组与冻结标签不匹配")
-            raw_intervals = [_control_interval(gl[:, j], gu[:, j], hl[:, j] if use_control else None,
-                                               hu[:, j] if use_control else None, raw_b[j], gr[j], hr[j] if use_control else None, allocation)
-                             for j in range(len(labels))]
+            has_paired_cert = bool(
+                use_control and ("paired_log_ratio_bounds" in ranges or "paired_residual_bounds" in ranges)
+            )
+            raw_intervals = []
+            for j in range(len(labels)):
+                res_range = None
+                f_bounds = None
+                if has_paired_cert and raw_b[j] != 0 and len(hl) > len(gl):
+                    c_j = raw_b[j] * (1.0 - len(gl) / len(hl))
+                    res_range = _paired_residual_range(labels[j], j, c_j, gr[j], hr[j], ranges)
+                    if res_range is not None:
+                        f_bounds = _paired_residual_observations(hf, density_bounds["hf"], labels[j], j, c_j)
+                raw_intervals.append(_control_interval(
+                    gl[:, j], gu[:, j], hl[:, j] if use_control else None,
+                    hu[:, j] if use_control else None, raw_b[j], gr[j], hr[j] if use_control else None,
+                    allocation, residual_range=res_range, first_bounds=f_bounds,
+                ))
             outer_arrays = dict(g_lower=gl, g_upper=gu)
             if use_control:
                 outer_arrays.update(h_lower=hl, h_upper=hu)
@@ -1253,6 +1395,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
             "input_manifest": str(manifest_path),
             "diagnostic_states_in_mixture": False,
             "diagnostic_unresolved": diagnostic_unresolved,
+            "paired_residual_certificate_active": bool(has_paired_cert),
             "interpretation": "共同参考及有限样本辅助量不替代独立生产的实际点估计；范围/常数/尾部未决不算通过",
         })
         if n_looks > 1:

@@ -412,6 +412,16 @@ def compile_costs(directory, setup_report=None, settings=None):
                                         fallback_does_not_refund_paid_search=True,
                                         timing_basis="fixed hardware/worker schedule reconstructed from measured events; not observed standalone",
                                         comparability_status="runtime_certificate_required", cost_gate="undecided"))
+    delta=physical.get("inference_protocol")=="paired_delta_v2"
+    if delta:
+        setup_fab=(setup_report or {}).get("process_seconds")
+        for row in records:
+            cold=row["cold_start_seconds"]
+            row["incremental_seconds"]=(cold-setup_fab if cold is not None and setup_fab is not None
+                                        and 0<=setup_fab<=cold else None)
+            row["fab_setup_seconds"]=setup_fab
+            row["total_label_count"]=(physical["calibration"]+physical["validation"]+row["n"]
+                                      if row.get("n") is not None else None)
     summaries = {}
     for method in ("ss", "mv"):
         summaries[method] = {}
@@ -422,11 +432,17 @@ def compile_costs(directory, setup_report=None, settings=None):
                 completed_records=sum(r["cold_start_seconds"] is not None for r in rows), total_records=len(rows),
                 mean_cold_start_seconds=float(np.mean([r["cold_start_seconds"] for r in rows])) if complete else None,
                 status="reconstructed" if complete else "unresolved", failure_records_retained=True)
+            if delta:
+                vals=[row["incremental_seconds"] for row in rows]
+                summaries[method][endpoint]["mean_incremental_seconds"]=float(np.mean(vals)) if vals and None not in vals else None
     result = dict(schema=1, molecule=molecule, molecule_label=molecule_label(molecule), deployments=records, summaries=summaries,
                   research=_research_summary(events, setup),
                   hardware_configuration={"device": config.get("device"), "threads": config.get("threads"),
                                           "hf": hf_cfg or config.get("hf")},
                   comparability_status="runtime_certificate_required", cost_gate="undecided",
                   cost_gate_reason="完整期望费用比还需覆盖所有可达运行分支的证书以及双方独立物理精度验收")
+    if delta:
+        result.update(comparability_status="descriptive_times_only",cost_gate="label_in_paired_panel",
+                      cost_gate_reason="同精度主成本按配对组总标签计，工时单独描述")
     atomic_json(directory / "costs.json", result)
     return result

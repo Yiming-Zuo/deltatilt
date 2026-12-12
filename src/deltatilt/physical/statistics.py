@@ -53,6 +53,12 @@ def _capital_compare(x, a, b, mu, positive, threshold):
     if np.any(denominator == 0):
         if np.any((denominator == 0) & (x-a > 0)):
             return 1
+    constant_lower = bool(len(a) > 0 and np.all(a == a[0]))
+    use_unique = False
+    if constant_lower and len(x) >= 64:
+        unique_x, counts = np.unique(x, return_counts=True)
+        if len(unique_x) * 2 <= len(x):
+            use_unique = True
     with _IV_LOCK:
         previous = mp.iv.prec
         try:
@@ -61,15 +67,28 @@ def _capital_compare(x, a, b, mu, positive, threshold):
                 candidate = mp.iv.mpf(float(mu))
                 capital = mp.iv.mpf(0)
 
-                for j in range(16):
-                    gamma = mp.iv.mpf(2) ** (-j-1)
-                    total = mp.iv.mpf(0)
-                    for xi, ai in zip(x, a):
-                        numerator = mp.iv.mpf(float(xi))-mp.iv.mpf(float(ai))
-                        denom = candidate-mp.iv.mpf(float(ai))
-                        ratio = mp.iv.mpf(0) if float(mu) == float(ai) else numerator/denom
-                        total += mp.iv.log(1-gamma+gamma*ratio)
-                    capital += mp.iv.exp(total)/16
+                if use_unique:
+                    a0 = mp.iv.mpf(float(a[0]))
+                    denom0 = candidate - a0
+                    zero_denom = float(mu) == float(a[0])
+                    ratios = [mp.iv.mpf(0) if zero_denom else (mp.iv.mpf(float(ux)) - a0) / denom0 for ux in unique_x]
+                    cnts = [mp.iv.mpf(int(c)) for c in counts]
+                    for j in range(16):
+                        gamma = mp.iv.mpf(2) ** (-j-1)
+                        total = mp.iv.mpf(0)
+                        for ratio, cnt in zip(ratios, cnts):
+                            total += cnt * mp.iv.log(1-gamma+gamma*ratio)
+                        capital += mp.iv.exp(total)/16
+                else:
+                    for j in range(16):
+                        gamma = mp.iv.mpf(2) ** (-j-1)
+                        total = mp.iv.mpf(0)
+                        for xi, ai in zip(x, a):
+                            numerator = mp.iv.mpf(float(xi))-mp.iv.mpf(float(ai))
+                            denom = candidate-mp.iv.mpf(float(ai))
+                            ratio = mp.iv.mpf(0) if float(mu) == float(ai) else numerator/denom
+                            total += mp.iv.log(1-gamma+gamma*ratio)
+                        capital += mp.iv.exp(total)/16
                 boundary = mp.iv.mpf(float(threshold))
                 if capital.a > boundary.b:
                     return 1
@@ -78,6 +97,72 @@ def _capital_compare(x, a, b, mu, positive, threshold):
             return 0
         finally:
             mp.iv.prec = previous
+
+
+class _CertifiedBinnedCapitalLower:
+    """Formally certified concave-interpolation lower bound on BM betting capital.
+
+    For constant scalar range [low, high] and mu > low, f_gamma(x) = log(1 - gamma + gamma*(x - low)/(mu - low))
+    is strictly increasing and strictly concave in x on [low, high]. Partitioning [low, high] into B bins
+    [u_k, u_{k+1}] and applying Jensen's inequality with a certified lower bound on sum_{i in k}(x_i - u_k)
+    yields a rigorous 128-bit interval-arithmetic lower bound K_lo(mu) <= K(mu).
+    """
+
+    def __init__(self, x, low, high, *, bins=512):
+        self.low = float(low)
+        self.high = float(high)
+        self.bins = int(bins)
+        u = np.linspace(self.low, self.high, self.bins + 1)
+        u[0] = self.low
+        u[-1] = self.high
+        self.u = u
+        idx = np.clip(np.searchsorted(u, x, side="right") - 1, 0, self.bins - 1)
+        counts = np.bincount(idx, minlength=self.bins)
+        # Certified downward bound on each x_i - u[k_i] >= 0 and their bin sum (Higham Theorem 4.2)
+        d_lo = np.maximum(0.0, np.nextafter(x - u[idx], -np.inf))
+        sum_d = np.bincount(idx, weights=d_lo, minlength=self.bins)
+        eps = np.finfo(float).eps
+        tiny = np.finfo(float).tiny
+        factor = np.maximum(0.0, 1.0 - 4.0 * counts * eps)
+        self.sum_d_lo = np.maximum(0.0, sum_d * factor - 4.0 * counts * tiny)
+        self.counts = counts
+        self.active = np.flatnonzero(counts > 0)
+
+    def exceeds(self, mu, threshold):
+        if float(mu) == self.low:
+            if np.any(self.sum_d_lo > 0) or np.any(self.counts[1:] > 0):
+                return 1
+            return 0
+        with _IV_LOCK:
+            previous = mp.iv.prec
+            try:
+                mp.iv.prec = 128
+                a_iv = mp.iv.mpf(self.low)
+                denom = mp.iv.mpf(float(mu)) - a_iv
+                u_iv = [mp.iv.mpf(float(val)) for val in self.u]
+                ratios_iv = [(uv - a_iv) / denom for uv in u_iv]
+                alpha_lo = {}
+                for bi in self.active:
+                    du = u_iv[bi + 1] - u_iv[bi]
+                    if du.b > 0:
+                        val = mp.iv.mpf(float(self.sum_d_lo[bi])) / du
+                        alpha_lo[bi] = mp.iv.mpf(max(0.0, min(float(self.counts[bi]), float(val.a))))
+                    else:
+                        alpha_lo[bi] = mp.iv.mpf(0)
+                capital = mp.iv.mpf(0)
+                for j in range(16):
+                    gamma = mp.iv.mpf(2) ** (-j - 1)
+                    f_knots = [mp.iv.log(1 - gamma + gamma * r) for r in ratios_iv]
+                    total = mp.iv.mpf(0)
+                    for bi in self.active:
+                        nk = mp.iv.mpf(int(self.counts[bi]))
+                        diff = f_knots[bi + 1] - f_knots[bi]
+                        total += nk * f_knots[bi] + alpha_lo[bi] * mp.iv.mpf(max(0.0, float(diff.a)))
+                    capital += mp.iv.exp(total) / 16
+                boundary = mp.iv.mpf(float(threshold))
+                return 1 if capital.a > boundary.b else 0
+            finally:
+                mp.iv.prec = previous
 
 
 def bounded_mean_interval(values, lower, upper, delta=0.05, *, sides="two"):
@@ -150,9 +235,21 @@ def bounded_mean_interval(values, lower, upper, delta=0.05, *, sides="two"):
             displacement = max(distance*2**-50, float(np.nextafter(0.0, 1.0)))
         else:
             displacement = max((right-left)*2**-52, abs(candidate)*2**-52, np.finfo(float).tiny)
+        use_binned = (len(x) > 4096 and np.all(a == a[0]) and np.all(b == b[0])
+                      and len(np.unique(x)) > 2048)
+        binned_verifier = None
+        if use_binned:
+            binned_verifier = (_CertifiedBinnedCapitalLower(x, left, right, bins=512) if positive
+                               else _CertifiedBinnedCapitalLower(-x, -right, -left, bins=512))
+            if not logarithmic_tail:
+                displacement = max(displacement, (right - left) / (64 * 512 * 512))
         for _ in range(32):
             candidate = max(left, candidate-displacement) if positive else min(right, candidate+displacement)
-            comparison = _capital_compare(x, a, b, candidate, positive, threshold)
+            if binned_verifier is not None:
+                oriented_mu = candidate if positive else -candidate
+                comparison = binned_verifier.exceeds(oriented_mu, threshold)
+            else:
+                comparison = _capital_compare(x, a, b, candidate, positive, threshold)
             if comparison == 1:
                 break
             if candidate == outside:
@@ -175,15 +272,34 @@ def empirical_bernstein_interval(values, lower, upper, delta=0.05):
         raise ValueError("EB 需要至少两个有限观测及有限范围")
     if np.any(x < lower) or np.any(x > upper) or lower > upper:
         raise ValueError("EB 观测超出范围证书")
+    n = len(x)
     with _IV_LOCK:
         previous = mp.iv.prec
         try:
             mp.iv.prec = 128
-            v = [mp.iv.mpf(float(z)) for z in x]
-            mean = sum(v)/len(v)
-            variance = sum((z-mean)**2 for z in v)/(len(v)-1)
+            use_fast = False
+            if n > 2048:
+                s = math.fsum(x.tolist())
+                if math.isfinite(s):
+                    m_hat = float(s / n)
+                    with np.errstate(over="ignore", under="ignore"):
+                        d_lo = np.nextafter(x - m_hat, -np.inf)
+                        d_hi = np.nextafter(x - m_hat, np.inf)
+                        d_abs_hi = np.maximum(np.abs(d_lo), np.abs(d_hi))
+                        sq_hi = np.nextafter(d_abs_hi * d_abs_hi, np.inf)
+                    if np.isfinite(sq_hi).all():
+                        ss_f = math.fsum(sq_hi.tolist())
+                        if math.isfinite(ss_f):
+                            # Parallel-axis identity: sum (x_i - mean)^2 <= sum (x_i - m_hat)^2 <= sum sq_hi
+                            mean = mp.iv.mpf([float(np.nextafter(s, -math.inf)), float(np.nextafter(s, math.inf))]) / n
+                            variance = mp.iv.mpf([0.0, float(np.nextafter(ss_f, math.inf))]) / (n - 1)
+                            use_fast = True
+            if not use_fast:
+                v = [mp.iv.mpf(float(z)) for z in x]
+                mean = sum(v)/n
+                variance = sum((z-mean)**2 for z in v)/(n-1)
             logterm = mp.iv.log(4/mp.iv.mpf(float(delta)))
-            radius = mp.iv.sqrt(2*variance*logterm/len(v))+7*(mp.iv.mpf(upper)-mp.iv.mpf(lower))*logterm/(3*(len(v)-1))
+            radius = mp.iv.sqrt(2*variance*logterm/n)+7*(mp.iv.mpf(float(upper))-mp.iv.mpf(float(lower)))*logterm/(3*(n-1))
             return Interval(max(lower, _iv_float(mean-radius, False)), min(upper, _iv_float(mean+radius, True)))
         finally:
             mp.iv.prec = previous

@@ -3,9 +3,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from corrective_fusion.mechanism.intervals import Interval as I
-from corrective_fusion.physical.constants import fit_positive_controls, positive_constant_samples, certify_positive_constants
-from corrective_fusion.reachability.banks import (JointPairCell, JointPairPartition, PositiveBankRecipe,
+from deltatilt.mechanism.intervals import Interval as I
+from deltatilt.physical.constants import fit_positive_controls, positive_constant_samples, certify_positive_constants
+from deltatilt.reachability.banks import (JointPairCell, JointPairPartition, PositiveBankRecipe,
                                       pair_residual_enclosure, replay_positive_bank)
 
 
@@ -200,7 +200,7 @@ def test_exact_box_gap_is_not_hidden_by_float_outer_ranges():
 
 
 def test_native_allowed_micro_negative_residual_is_not_truncated_away():
-    from corrective_fusion.physical.constants import _positive_residual
+    from deltatilt.physical.constants import _positive_residual
     radius = .17488974471485252
     volume = 4.164710221241962e-06
     log_pre = 8.476840854069577
@@ -218,7 +218,7 @@ def test_native_allowed_micro_negative_residual_is_not_truncated_away():
 
 
 def test_native_dot_roundoff_below_exact_structure_bound_is_retained():
-    from corrective_fusion.reachability.banks import _t_enclosure
+    from deltatilt.reachability.banks import _t_enclosure
     rng = np.random.default_rng(102)
     for dimension in (1, 4, 16, 32, 64, 128, 256):
         rng.uniform(.9, .99, size=(200, 64, dimension))

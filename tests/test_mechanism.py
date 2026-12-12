@@ -3,13 +3,13 @@ import json
 import numpy as np
 import pytest
 
-from corrective_fusion.mechanism.moments import (observations,project,hf_calibration_uncentered,
+from deltatilt.mechanism.moments import (observations,project,hf_calibration_uncentered,
     test_moments as compute_test_moments,endpoints,design_statistics)
-from corrective_fusion.mechanism.spectral import error_gram,difference_kernel,contrast_matrix,fit_spectral,finite_spectrum
-from corrective_fusion.mechanism.pivot import coordinate_moments,innovation_statistics,calibrate_pivot,registered_test_pivot
-from corrective_fusion.mechanism.intervals import Interval as I,Evaluation,SearchBudget,branch_and_bound,psd_possible
-from corrective_fusion.mechanism.joint import (certified_observations,interval_design,FitJointModel,TestJointModel as IndependentJointModel,PARAMETERS,WIDTHS,JointSystems)
-from corrective_fusion.mechanism.workflow import check_independence,regimes_from_bounds
+from deltatilt.mechanism.spectral import error_gram,difference_kernel,contrast_matrix,fit_spectral,finite_spectrum
+from deltatilt.mechanism.pivot import coordinate_moments,innovation_statistics,calibrate_pivot,registered_test_pivot
+from deltatilt.mechanism.intervals import Interval as I,Evaluation,SearchBudget,branch_and_bound,psd_possible
+from deltatilt.mechanism.joint import (certified_observations,interval_design,FitJointModel,TestJointModel as IndependentJointModel,PARAMETERS,WIDTHS,JointSystems)
+from deltatilt.mechanism.workflow import check_independence,regimes_from_bounds
 
 
 def test_finite_mean_deduction_by_complete_enumeration():
@@ -121,7 +121,7 @@ def test_role_and_pool_independence_checked():
 
 
 def test_joint_set_contains_known_finite_spectrum():
-    from corrective_fusion.mechanism.example import finite_model_fixture
+    from deltatilt.mechanism.example import finite_model_fixture
     fixture=finite_model_fixture(pool_size=544)
     obs=observations(fixture['fit'],fixture['reference'],fixture['training_variance'])
     pivot={'kind':'fit','status':'complete','m':12,'dimension':512,'critical_upper':100.,'demonstration':True}
@@ -139,7 +139,7 @@ def test_joint_set_contains_known_finite_spectrum():
 
 
 def test_hf_joint_design_inversion_contains_known_full_target():
-    from corrective_fusion.mechanism.example import finite_model_fixture
+    from deltatilt.mechanism.example import finite_model_fixture
     fixture=finite_model_fixture(pool_size=544)
     obs=observations(fixture['fit'],fixture['reference'],fixture['training_variance'])
     p=fixture['positions'];shift=fixture['fit'][:,4].mean();labels=fixture['labels']-shift
@@ -160,7 +160,7 @@ def test_hf_joint_design_inversion_contains_known_full_target():
 
 
 def test_independent_test_set_contains_actual_radial_spherical_draw():
-    from corrective_fusion.mechanism.example import finite_model_fixture
+    from deltatilt.mechanism.example import finite_model_fixture
     fixture=finite_model_fixture();idx=fixture['test_width_indices']
     obs=observations(fixture['test'][:,idx],fixture['reference'],fixture['training_variance'])
     model=IndependentJointModel(obs,fixture['labels'],fixture['parameters'][idx],fixture['test_widths'],'aspirin',registered_test_pivot())
@@ -171,7 +171,7 @@ def test_independent_test_set_contains_actual_radial_spherical_draw():
 
 
 def test_outer_pool_keeps_main_projection():
-    from corrective_fusion.mechanism.moments import frozen_projection_outer
+    from deltatilt.mechanism.moments import frozen_projection_outer
     main_ref=np.array([-3.,-1.,1.,3.]);outer_ref=np.array([1.,2.,4.,8.])
     d=np.array([1.,-1.,-1.,1.]);do=np.array([3.,2.,1.,0.])
     main=np.array([[main_ref+.2*d,main_ref-.5*d]]*3)
@@ -183,7 +183,7 @@ def test_outer_pool_keeps_main_projection():
 
 
 def test_formal_pivot_guard_and_refutation_are_not_undecided():
-    from corrective_fusion.mechanism.workflow import validate_pivot,confirmation_gates,original_zero_identity
+    from deltatilt.mechanism.workflow import validate_pivot,confirmation_gates,original_zero_identity
     validate_pivot(registered_test_pivot(),'test')
     bad={**registered_test_pivot(),'count':99,'order':95,'demonstration':True}
     with pytest.raises(ValueError,match='正式推断'):
@@ -200,8 +200,8 @@ def test_formal_pivot_guard_and_refutation_are_not_undecided():
 
 
 def test_full_unknown_domain_data_contraction_and_certified_refutation():
-    from corrective_fusion.mechanism.example import finite_model_fixture
-    from corrective_fusion.mechanism.joint import fit_contract,solve_joint
+    from deltatilt.mechanism.example import finite_model_fixture
+    from deltatilt.mechanism.joint import fit_contract,solve_joint
     f=finite_model_fixture();obs=observations(f['fit'],f['reference'],f['training_variance'])
     pivot={'kind':'fit','status':'complete','m':12,'dimension':512,'critical_upper':4.8,'demonstration':True}
     model=FitJointModel(obs,f['parameters'],WIDTHS,'aspirin',pivot)
@@ -221,7 +221,7 @@ def test_full_unknown_domain_data_contraction_and_certified_refutation():
 
 def test_branch_resume_canonicalizes_real_spectral_identity(tmp_path):
     from dataclasses import asdict
-    from corrective_fusion.mechanism.spectral import SpectralConfig
+    from deltatilt.mechanism.spectral import SpectralConfig
     identity={'spectral_config':asdict(SpectralConfig())}
     def evaluate(box):return Evaluation(True,{'fraction':box['x'].square()})
     path=tmp_path/'resume.json'
@@ -231,7 +231,7 @@ def test_branch_resume_canonicalizes_real_spectral_identity(tmp_path):
 
 
 def test_shared_test_set_propagates_both_frozen_coefficients():
-    from corrective_fusion.mechanism.example import finite_model_fixture
+    from deltatilt.mechanism.example import finite_model_fixture
     f=finite_model_fixture();idx=f['test_width_indices']
     obs=observations(f['test'][:,idx],f['reference'],f['training_variance'])
     decisions={'zero_hf':{'32_r4':{'weight':.25,'fraction_train':.1,'gain':1e-7}},
@@ -244,7 +244,7 @@ def test_shared_test_set_propagates_both_frozen_coefficients():
 
 
 def test_witness_cpu_and_real_memory_budget_persist(tmp_path,monkeypatch):
-    from corrective_fusion.mechanism import joint as module
+    from deltatilt.mechanism import joint as module
     class Fake:
         domain={'x':I(0,1)};weak=[0];widths=[32];weights={}
         def evaluate(self,box):
@@ -264,7 +264,7 @@ def test_witness_cpu_and_real_memory_budget_persist(tmp_path,monkeypatch):
 
 
 def test_label_bundles_bind_geometry_origin_and_calibration_role(tmp_path):
-    from corrective_fusion.mechanism.workflow import validate_label_identity
+    from deltatilt.mechanism.workflow import validate_label_identity
     bundle={'molecule':np.array('aspirin'),'training_energy_origin_ev':np.array(7.),
             'main_frame_ids':np.array([10,20,30,40]),'outer_frame_ids':np.array([50,60]),'split_seed':np.array(0)}
     values={'molecule':'aspirin','energy_origin_ev':7.,'main_frame_ids':bundle['main_frame_ids'],

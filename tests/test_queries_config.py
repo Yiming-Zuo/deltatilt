@@ -4,10 +4,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from corrective_fusion.config import load_config, preflight, validate_physical_config
-from corrective_fusion.examples import AnalyticSystem
-from corrective_fusion.queries import QueryRunner
-from corrective_fusion.runtime import CostLedger
+from deltatilt.config import load_config, preflight, validate_physical_config
+from deltatilt.examples import AnalyticSystem
+from deltatilt.queries import QueryRunner
+from deltatilt.runtime import CostLedger
 
 
 def test_geometry_cache_preserves_outputs_and_charges_each_request(tmp_path):
@@ -48,7 +48,7 @@ def test_missing_formal_assets_are_explicit_and_config_preserves_paper():
 
 def test_frozen_molecule_identity_cannot_be_relabelled():
     from types import SimpleNamespace
-    from corrective_fusion.backends.prepare import MOLECULES, validate_frozen_identity
+    from deltatilt.backends.prepare import MOLECULES, validate_frozen_identity
     _, key, rotor = MOLECULES["F1"]
     domain = SimpleNamespace(record={"molecule": "F1", "inchikey": key, "main_torsion_indices": rotor,
                                      "status": "frozen", "HF_permitted": True})
@@ -62,7 +62,7 @@ def test_frozen_molecule_identity_cannot_be_relabelled():
 
 def test_empty_eligible_rejection_chunk_does_not_query_sources():
     from types import SimpleNamespace
-    from corrective_fusion.queries import CandidateFeatures
+    from deltatilt.queries import CandidateFeatures
     features = CandidateFeatures(SimpleNamespace(alpha=np.zeros(132)), None, None, None, "production")
     assert features(np.empty((0, 6))).shape == (0, 132)
     assert features.last_cost["requested_source_seconds"] == 0

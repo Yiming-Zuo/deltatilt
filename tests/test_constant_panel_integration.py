@@ -4,9 +4,9 @@ import json
 import numpy as np
 import pytest
 
-from corrective_fusion.constant_effect import (constant_effect_input_identity, prepare_constant_effect_request,
+from deltatilt.constant_effect import (constant_effect_input_identity, prepare_constant_effect_request,
                                    run_constant_effect_request)
-from corrective_fusion.panel_workflow import _constant_effect_result, _read_certificates, evaluate_panel
+from deltatilt.panel_workflow import _constant_effect_result, _read_certificates, evaluate_panel
 from test_constant_effect import write_runtime_interface_fixture
 from test_panel_workflow import panel_fixture
 
@@ -47,7 +47,7 @@ def consume(fixture, *, method="mv", endpoint="equal_budget"):
 
 def test_raw_computation_is_consumed_without_recomputing_rejection_kernel(tmp_path, monkeypatch):
     fixture = raw_constant_result_fixture(tmp_path)
-    monkeypatch.setattr("corrective_fusion.constant_effect.certify_constant_effect",
+    monkeypatch.setattr("deltatilt.constant_effect.certify_constant_effect",
                         lambda *args, **kwargs: pytest.fail("unchanged kernel must be reused"))
     result = consume(fixture)
     assert result["status"] == "undecided"
@@ -148,7 +148,7 @@ def test_existing_configuration_field_reaches_constant_result_map(tmp_path, as_f
 def test_constant_results_keep_their_own_binding_when_other_certificates_are_missing(monkeypatch):
     results, config, _ = panel_fixture()
     config["physical"]["constant_contribution_certificate"] = {"F1": {"mv": {"equal_budget": "raw-result.json"}}}
-    monkeypatch.setattr("corrective_fusion.panel_workflow._constant_effect_result",
+    monkeypatch.setattr("deltatilt.panel_workflow._constant_effect_result",
         lambda record, result, config, molecule, method, endpoint: {"status": "undecided", "record": record})
     output = evaluate_panel(results, config)
     assert output["certificate_binding_missing_or_changed"] == ["F1", "F2", "F3", "F4"]

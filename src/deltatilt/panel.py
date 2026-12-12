@@ -154,6 +154,8 @@ def bias_gate(bias_intervals: np.ndarray, signed_bounds: np.ndarray,
             vertices.add(vertex)
     if not vertices:
         return {"status": "incompatible", "reason": "16个必要条件的交集为空"}
+    exact_polytope_upper = max(sum((abs(x) for x in v), Fraction(0)) / 4 for v in vertices)
+    polytope_upper = _iv_upper(_iv_exact(iv, exact_polytope_upper))
     lower = [min(v[j] for v in vertices) for j in range(4)]
     upper = [max(v[j] for v in vertices) for j in range(4)]
     center = [Fraction.from_float(float((lo + hi) / 2)) for lo, hi in zip(lower, upper)]
@@ -165,12 +167,15 @@ def bias_gate(bias_intervals: np.ndarray, signed_bounds: np.ndarray,
     verified = all(sum(((v[j]-center[j])**2/exact_q[j] for j in range(4)), Fraction(0)) <= 1 for v in vertices)
     value = (sum((_iv_exact(iv, abs(c)) for c in center), iv.mpf(0)) +
              iv.sqrt(sum((_iv_exact(iv, q) for q in exact_q), iv.mpf(0)))) / 4
-    result = _iv_upper(value)
-    return {"status": "pass" if verified and Fraction.from_float(result) <= Fraction(1, 20) else "undecided",
-            "upper_mean_absolute_bias": result, "vertices": len(vertices),
+    ellipsoid_upper = _iv_upper(value)
+    result = min(polytope_upper, ellipsoid_upper)
+    passed = verified and exact_polytope_upper <= Fraction(1, 20) and Fraction.from_float(result) <= Fraction(1, 20)
+    return {"status": "pass" if passed else "undecided",
+            "upper_mean_absolute_bias": result, "ellipsoid_upper_diagnostic": ellipsoid_upper,
+            "vertices": len(vertices),
             "ellipsoid_center": list(map(float, center)), "ellipsoid_diagonal": qdiag,
             "vertex_containment_verified": verified,
-            "method": "16 sign-mixture necessary conditions; exact rational vertices; outward interval ellipsoid bound"}
+            "method": "16 sign-mixture necessary conditions; exact rational vertices; exact polytope l1 maximum (bounded by outward ellipsoid)"}
 
 
 @dataclass(frozen=True)

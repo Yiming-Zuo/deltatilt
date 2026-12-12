@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import heapq
+import math
 import time
 import numpy as np
 import mpmath as mp
@@ -36,6 +37,8 @@ class ValidationSet:
     certificate_id: str = ""
     status: str = "ok"
     timings: dict = field(default_factory=dict)
+    paired_G_upper: dict = field(default_factory=dict)
+    paired_factor: float = 0.95
 
     def _risk(self, name):
         I = [_iv(self.base_masses[R])*_iv(self.raw_I[R]) for R in (0, 1)]
@@ -79,8 +82,15 @@ class ValidationSet:
                         Aa = base[R] if name == "base" else mp.iv.mpf(float(self.candidate_masses[name][R].high))
                         Ab = base[R] if comparator == "base" else mp.iv.mpf(float(self.candidate_masses[comparator][R].low))
                         qa, qb = (lam_a, lam_b) if R == 0 else (1-lam_a, 1-lam_b)
-                        G.append(Aa*mp.iv.mpf(float(self.raw_K[name][R].high))/qa-
-                                 mp.iv.mpf(float(factor))*Ab*mp.iv.mpf(float(self.raw_K[comparator][R].low))/qb)
+                        unpaired_g = (Aa*mp.iv.mpf(float(self.raw_K[name][R].high))/qa-
+                                      mp.iv.mpf(float(factor))*Ab*mp.iv.mpf(float(self.raw_K[comparator][R].low))/qb)
+                        if factor == self.paired_factor and (name, comparator) in self.paired_G_upper:
+                            pg = self.paired_G_upper[(name, comparator)][R]
+                            if math.isfinite(pg):
+                                pg_iv = mp.iv.mpf(float(pg))
+                                if pg_iv.b < unpaired_g.b:
+                                    unpaired_g = mp.iv.mpf([min(unpaired_g.a, pg_iv.a), pg_iv.b])
+                        G.append(unpaired_g)
                     return (y*y*v*v*x*G[0]+x*x*u*u*y*G[1]-coefficient*x*x*y*y*u*u*v*v)/(x*u+y*v)**4
 
                 initial = evaluate(bounds)
@@ -129,9 +139,10 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
     ranges = range_certificate.log_v_bounds
     shift = float(np.max(ranges[:, 1]))
     log_v = data.log_f-data.log_pre
-    delta_component = delta/(scope_groups*8)
+    delta_component = delta/(scope_groups*14)
     raw_I, raw_K = [], {name: [] for name in ("base", "ss", "mv")}
     raw_i_seconds, per_candidate = 0.0, {name: 0.0 for name in raw_K}
+    paired_G_upper = {pair: [math.inf, math.inf] for pair in (("ss", "base"), ("mv", "base"), ("mv", "ss"))}
     blocks = dictionary.blocks(data.y, data.source_u, data.log_pre, data.log_jac, data.region)
     feature_cache = {}
     for name in raw_K:
@@ -140,6 +151,7 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
         feature_cache[name] = np.zeros((len(data.y), 0)) if name == "base" else dictionary.assemble(
             blocks, c.source, c.beta_index, c.bandwidth_index, c.variant)
         per_candidate[name] += time.perf_counter()-before
+    r_cache = {name: float(np.sum(np.abs(candidates[name].alpha))) for name in raw_K}
     for R in (0, 1):
         rows = data.region == R
         actual = log_v[rows]
@@ -152,25 +164,83 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
         before = time.perf_counter()
         raw_I.append(bounded_mean_interval(values, float(np.nextafter(low, 0)), float(np.nextafter(high, np.inf)), delta_component))
         raw_i_seconds += time.perf_counter()-before
+        second_cache = {}
         for name in ("base", "ss", "mv"):
             before = time.perf_counter()
             candidate = candidates[name]
             phi = feature_cache[name]
-            r = float(np.sum(np.abs(candidate.alpha)))
+            r = r_cache[name]
             exponent = phi[rows] @ candidate.alpha
             second = np.exp(2*(actual-shift)+exponent)
             bounds = np.exp([2*(ranges[R, 0]-shift)-r, 2*(ranges[R, 1]-shift)+r])
             if np.any(second == 0) or not np.isfinite(second).all() or bounds[0] == 0:
                 raise FloatingPointError("验证二阶矩不可表示")
+            second_cache[name] = second
             raw_K[name].append(bounded_mean_interval(second, float(np.nextafter(bounds[0], 0)), float(np.nextafter(bounds[1], np.inf)), delta_component))
             per_candidate[name] += time.perf_counter()-before
+        for a, b in (("ss", "base"), ("mv", "base"), ("mv", "ss")):
+            before = time.perf_counter()
+            cand_a, cand_b = candidates[a], candidates[b]
+            ma_hi_raw = float(mass_intervals[a][R].high)
+            mb_lo_raw = float(mass_intervals[b][R].low)
+            if not (math.isfinite(ma_hi_raw) and math.isfinite(mb_lo_raw) and ma_hi_raw > 0 and mb_lo_raw > 0):
+                per_candidate[a] += time.perf_counter()-before
+                continue
+            r_a, r_b = r_cache[a], r_cache[b]
+            if b == "base":
+                r_diff = r_a
+            elif (
+                cand_b.variant == "ss"
+                and cand_a.variant in ("ss", "mv", "same_family", "cross_family", "energy", "stacking")
+                and cand_a.source == cand_b.source
+                and cand_a.beta_index == cand_b.beta_index
+                and cand_a.bandwidth_index == cand_b.bandwidth_index
+                and len(cand_a.alpha) >= len(cand_b.alpha)
+            ):
+                p_b = len(cand_b.alpha)
+                r_diff = float(np.sum(np.abs(cand_a.alpha[:p_b] - cand_b.alpha)) + np.sum(np.abs(cand_a.alpha[p_b:])))
+            else:
+                r_diff = r_a + r_b
+            with _IV_LOCK:
+                old = mp.iv.prec
+                try:
+                    mp.iv.prec = 128
+                    qa_iv = mp.iv.mpf(cand_a.k if R == 0 else 8 - cand_a.k) / 8
+                    qb_iv = mp.iv.mpf(cand_b.k if R == 0 else 8 - cand_b.k) / 8
+                    ca_iv = mp.iv.mpf(ma_hi_raw) / qa_iv
+                    cb_iv = mp.iv.mpf(0.95) * mp.iv.mpf(mb_lo_raw) / qb_iv
+                    ca_hi = _iv_float(ca_iv, True)
+                    cb_lo = _iv_float(cb_iv, False)
+                    ra_iv, rb_iv, rd_iv = mp.iv.mpf(r_a), mp.iv.mpf(r_b), mp.iv.mpf(r_diff)
+                    c_hi_1 = ca_iv * mp.iv.exp(ra_iv) - cb_iv * mp.iv.exp(-rb_iv)
+                    c_lo_1 = ca_iv * mp.iv.exp(-ra_iv) - cb_iv * mp.iv.exp(rb_iv)
+                    eb_iv = mp.iv.mpf([_iv_float(mp.iv.exp(-rb_iv), False), _iv_float(mp.iv.exp(rb_iv), True)])
+                    c_hi_2 = eb_iv * (ca_iv * mp.iv.exp(rd_iv) - cb_iv)
+                    c_lo_2 = eb_iv * (ca_iv * mp.iv.exp(-rd_iv) - cb_iv)
+                    coeff_hi = min(_iv_float(c_hi_1, True), _iv_float(c_hi_2, True))
+                    coeff_lo = max(_iv_float(c_lo_1, False), _iv_float(c_lo_2, False))
+                    e_lo_iv = mp.iv.exp(2 * (mp.iv.mpf(float(ranges[R, 0])) - mp.iv.mpf(shift)))
+                    e_hi_iv = mp.iv.exp(2 * (mp.iv.mpf(float(ranges[R, 1])) - mp.iv.mpf(shift)))
+                    e_iv = mp.iv.mpf([_iv_float(e_lo_iv, False), _iv_float(e_hi_iv, True)])
+                    d_hi_bound = float(np.nextafter(np.nextafter(_iv_float(e_iv * mp.iv.mpf(coeff_hi), True), math.inf), math.inf))
+                    d_lo_bound = float(np.nextafter(np.nextafter(_iv_float(e_iv * mp.iv.mpf(coeff_lo), False), -math.inf), -math.inf))
+                finally:
+                    mp.iv.prec = old
+            d_obs = np.nextafter(ca_hi * second_cache[a] - cb_lo * second_cache[b], math.inf)
+            if np.isfinite(d_obs).all() and math.isfinite(d_lo_bound) and math.isfinite(d_hi_bound) and d_lo_bound <= d_hi_bound:
+                ci_d = bounded_mean_interval(d_obs, d_lo_bound, d_hi_bound, 2.0 * delta_component)
+                if ci_d.status == "ok" and math.isfinite(ci_d.high):
+                    paired_G_upper[(a, b)][R] = float(ci_d.high)
+            per_candidate[a] += time.perf_counter()-before
     elapsed = time.perf_counter()-started
     timings = {"common": max(0.0, elapsed-raw_i_seconds-sum(per_candidate.values())), "raw_I": raw_i_seconds,
                "per_candidate": per_candidate, "elapsed": elapsed}
     return ValidationSet(tuple(raw_I), {k: tuple(v) for k, v in raw_K.items()}, tuple(mass_intervals["base"]),
                          {name: tuple(mass_intervals[name]) for name in ("base", "ss", "mv")},
                          {name: candidates[name].k/8 for name in ("base", "ss", "mv")}, shift,
-                         range_certificate.certificate_id, timings=timings)
+                         range_certificate.certificate_id, timings=timings,
+                         paired_G_upper={pair: tuple(vals) for pair, vals in paired_G_upper.items()},
+                         paired_factor=0.95)
 
 
 def nested_adoption(candidates, joint_set):

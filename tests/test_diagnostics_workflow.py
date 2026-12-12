@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from corrective_fusion.physical.calibration import CalibrationData, Candidate, SearchGrid, fit_candidates
-from corrective_fusion.physical.dictionary import Dictionary
+from deltatilt.physical.calibration import CalibrationData, Candidate, SearchGrid, fit_candidates
+from deltatilt.physical.dictionary import Dictionary
 
 
 def _inputs():
@@ -35,7 +35,7 @@ def test_auxiliary_energy_and_equal_source_fit_use_real_solver(tmp_path):
 
 
 def test_diagnostics_role_guard_prevents_validation_refit():
-    from corrective_fusion.diagnostics_workflow import run_diagnostics
+    from deltatilt.diagnostics_workflow import run_diagnostics
     dictionary, data, bank = _inputs()
     data.role = "validation"
     with pytest.raises(ValueError, match="同一 C"):

@@ -4,14 +4,14 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from corrective_fusion.panel_workflow import evaluate_panel, _risk_interval, _risk_bounds
-from corrective_fusion.physical.inference import stratified_free_energy_risk
+from deltatilt.panel_workflow import evaluate_panel, _risk_interval, _risk_bounds
+from deltatilt.physical.inference import stratified_free_energy_risk
 
 
 @pytest.fixture
 def constant_operator_fixture(monkeypatch):
 
-    monkeypatch.setattr("corrective_fusion.panel_workflow._constant_effect_result",
+    monkeypatch.setattr("deltatilt.panel_workflow._constant_effect_result",
         lambda record, result, config, molecule, method, endpoint:
             {"status": "pass", "endpoint": endpoint, "scope": "known_operator_test_only"})
 

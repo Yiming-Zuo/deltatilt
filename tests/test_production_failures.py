@@ -4,12 +4,12 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from corrective_fusion.backends.psi4 import HFCalculationError
-from corrective_fusion.config import load_config
-from corrective_fusion.examples import AnalyticSystem
-from corrective_fusion.physical.calibration import Candidate
-from corrective_fusion.physical_workflow import PhysicalWorkflow
-from corrective_fusion.runtime import atomic_json
+from deltatilt.backends.psi4 import HFCalculationError
+from deltatilt.config import load_config
+from deltatilt.examples import AnalyticSystem
+from deltatilt.physical.calibration import Candidate
+from deltatilt.physical_workflow import PhysicalWorkflow
+from deltatilt.runtime import atomic_json
 
 
 class UniformBase:
@@ -46,7 +46,7 @@ class PointFailureOracle:
 
 
 def workflow(tmp_path, monkeypatch, failure_index=None, cap=100000):
-    import corrective_fusion.physical_workflow as module
+    import deltatilt.physical_workflow as module
     monkeypatch.setattr(module, "FrozenBase", UniformBase)
     system = AnalyticSystem()
     config = load_config(Path(__file__).parents[1] / "configs" / "example.json")

@@ -3,18 +3,18 @@ import math
 import pytest
 from scipy.optimize._numdiff import approx_derivative
 
-from corrective_fusion.physical.dictionary import Dictionary
-from corrective_fusion.physical.calibration import (CalibrationData, Candidate, RiskObjective, SearchGrid,
+from deltatilt.physical.dictionary import Dictionary
+from deltatilt.physical.calibration import (CalibrationData, Candidate, RiskObjective, SearchGrid,
                                          fit_candidates, fit_newton, project_l1, EnergyObjective)
-from corrective_fusion.physical.ablations import signed_stacking_tilt, zero_differences
-from corrective_fusion.physical.constants import (fit_positive_controls, positive_constant_samples,
+from deltatilt.physical.ablations import signed_stacking_tilt, zero_differences
+from deltatilt.physical.constants import (fit_positive_controls, positive_constant_samples,
                                       certify_positive_constants, partition_calibration_pairs)
-from corrective_fusion.physical.statistics import Interval, bounded_mean_interval, constant_interval
-from corrective_fusion.physical.inference import ValidationSet, WeightRangeCertificate, build_validation_set, nested_adoption, stratified_risk
-from corrective_fusion.physical.estimation import (stratified_estimate, deployment_interval, general_log_mean_interval,
+from deltatilt.physical.statistics import Interval, bounded_mean_interval, constant_interval
+from deltatilt.physical.inference import ValidationSet, WeightRangeCertificate, build_validation_set, nested_adoption, stratified_risk
+from deltatilt.physical.estimation import (stratified_estimate, deployment_interval, general_log_mean_interval,
                                        plan_sample_size, PRODUCTION_MENU, IndependentUniformLogLaw,
                                        regional_law_deployment_interval)
-from corrective_fusion.physical.reference import (fit_control_coefficients, nested_control_estimate, RegionalLaw,
+from deltatilt.physical.reference import (fit_control_coefficients, nested_control_estimate, RegionalLaw,
                                       finite_sample_functionals, enclose_population_laplace)
 
 
@@ -70,7 +70,7 @@ def test_calibration_gradient_hessian_and_projected_solver():
     np.testing.assert_allclose(shifted.evaluate(alpha)[1], gradient, atol=1e-12)
     fitted, report = fit_newton(objective, 132)
     assert np.abs(fitted).sum() <= 2+1e-12
-    assert report["steps"] <= 12 and report["backtracks"] <= 96
+    assert report["status"] == "converged" and report["duality_gap"] <= 1e-6
     assert objective.evaluate(fitted, False) <= objective.evaluate(np.zeros(132), False)+1e-12
     np.testing.assert_allclose(project_l1(np.array([3., -2., 1.])), [1.5, -0.5, 0])
 

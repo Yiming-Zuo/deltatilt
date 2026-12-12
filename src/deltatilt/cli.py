@@ -168,9 +168,15 @@ def physical_run(config, output, molecule=None, resume=False):
         hf_config = effective_hf_config(config, name)
         hf_config["python"] = str(resolve_path(config, hf_config["python"]))
         hf = build_hf_backend(domain, hf_config, root / "hf")
-        control = (None if config["physical"]["reference_mode"] == "importance" else
-            GFN2Energy(str(resolve_path(config, config["xtb"]["executable"])), domain.atomic_numbers,
-                root / "gfn2", threads=config["xtb"].get("threads", 1), workers=config["xtb"].get("workers", 1)))
+        control = None
+        if config["physical"]["reference_mode"] == "nested_control_variate":
+            control_name = config["physical"].get("reference_control")
+            if control_name == "off24_medium":
+                control = sources.sources[3]
+            elif control_name != "pilot_four_source":
+                control = GFN2Energy(str(resolve_path(config, config["xtb"]["executable"])), domain.atomic_numbers,
+                                    root / "gfn2", threads=config["xtb"].get("threads", 1),
+                                    workers=config["xtb"].get("workers", 1))
         effective_role = startup_role
         if effective_role == "deployment" and resume_flag:
             stages_dir = root / "stages"
@@ -264,7 +270,7 @@ def mechanism_stage(args):
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="corrective-fusion", description="按当前论文执行机制预测与独立物理估计；不会自动下载权重。")
+    p = argparse.ArgumentParser(prog="deltatilt", description="按当前论文执行机制预测与独立物理估计；不会自动下载权重。")
     sub = p.add_subparsers(dest="command", required=True)
     doctor = sub.add_parser("doctor", help="只读检查依赖与正式输入")
     doctor.add_argument("config")

@@ -5,14 +5,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from corrective_fusion.mechanism.data import (
+from deltatilt.mechanism.data import (
     geometric_split_3bpa,
     proportional_block_counts,
     rmd17_splits,
     seed_pair,
     training_jobs,
 )
-from corrective_fusion.mechanism.training import DEFAULT_TRAINING, stopping_status
+from deltatilt.mechanism.training import DEFAULT_TRAINING, stopping_status
 
 
 def test_formal_seed_groups_and_job_counts():
@@ -75,7 +75,7 @@ def test_mature_stopping_requires_minimum_and_three_floor_windows():
 
 
 def test_separate_label_files_bind_molecule_pool_order_origin_and_sampling(tmp_path):
-    from corrective_fusion.mechanism.data import _save_dataset
+    from deltatilt.mechanism.data import _save_dataset
 
     coords = np.zeros((10, 2, 3))
     coords[:, 1, 0] = np.arange(10) + 1
@@ -98,7 +98,7 @@ def test_separate_label_files_bind_molecule_pool_order_origin_and_sampling(tmp_p
 @pytest.mark.skipif(not os.environ.get("CF_TRAINING_SMOKE_DATA"), reason="需显式提供实际训练输入，避免自动启动训练")
 def test_actual_mace_two_epoch_resume_and_prediction(tmp_path):
     import torch
-    from corrective_fusion.mechanism.training import assemble_outputs, predict, train
+    from deltatilt.mechanism.training import assemble_outputs, predict, train
 
     data_dir = Path(os.environ["CF_TRAINING_SMOKE_DATA"])
     cfg = dict(molecule="ethanol", role="development", replica=0, width=32,

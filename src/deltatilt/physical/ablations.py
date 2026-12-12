@@ -28,7 +28,7 @@ def signed_stacking_tilt(phi, alpha):
     return views @ weights+phi[:, 1:130] @ alpha[1:130]
 
 
-def fit_ablations(data, dictionary, opt_bank, base_mass, main_candidates, *, energy_measure="hf_target",
+def fit_ablations(data, dictionary, opt_bank, base_mass, main_candidates, *, energy_measure="q0",
                   checkpoint_path=None, progress=None, include_stacking_refit=True):
 
     variants = ("same_family", "cross_family", "energy")+(("stacking",) if include_stacking_refit else ())
@@ -42,10 +42,16 @@ def fit_ablations(data, dictionary, opt_bank, base_mass, main_candidates, *, ene
                                         checkpoint_path=None if root is None else root/"equal_energy",
                                         progress=progress)
     candidates.pop("base", None)
+    if energy_measure=="q0" and candidates["energy"].status=="ok":
+        locked=deepcopy(candidates["energy"])
+        locked.name="energy_at_risk_quota"
+        locked.k=main_candidates["mv"].k
+        candidates[locked.name]=locked
     candidates["equal_energy"] = equal["equal_energy"]
     candidates["differences_zero"] = zero_differences(main_candidates["mv"])
     return candidates, {"direction_search": audit, "equal_energy_search": equal_audit,
                         "cost_scope": "research_diagnostics_only", "production_arms": 0,
                         "energy_measure": energy_measure,
-                        "energy_residual": "centered log(q_pre/f_H), weighted by f_H/query_density",
-                        "selection": "unchanged four-fold out-of-fold stratified risk; own frozen quota"}
+                        "energy_residual": "centered log(q_pre/f_H)",
+                        "selection": ("energy CV under q0; half and matched risk quota" if energy_measure=="q0"
+                                      else "legacy target-weighted fit with held-out risk selection")}

@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from corrective_fusion.config import load_config, preflight, validate_physical_config
-from corrective_fusion.runtime import RunError, RunStore
+from deltatilt.config import load_config, preflight, validate_physical_config
+from deltatilt.runtime import RunError, RunStore
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,7 +62,7 @@ def test_fixed_scientific_config_changes_cannot_be_silently_ignored(path, value)
 
 
 def test_resume_binds_flow_parameters_not_only_architecture(tmp_path, monkeypatch):
-    import corrective_fusion.physical_workflow as module
+    import deltatilt.physical_workflow as module
     monkeypatch.setattr(module, "FrozenBase", lambda flow, domain: SimpleNamespace(domain=domain))
     config = load_config(ROOT/"configs"/"example.json")
     domain = SimpleNamespace(record={"domain": "fixed_test_domain"})
@@ -85,7 +85,7 @@ def test_resume_binds_flow_parameters_not_only_architecture(tmp_path, monkeypatc
 
 
 def test_resume_binds_certificate_contents(tmp_path, monkeypatch):
-    import corrective_fusion.physical_workflow as module
+    import deltatilt.physical_workflow as module
     monkeypatch.setattr(module, "FrozenBase", lambda flow, domain: SimpleNamespace(domain=domain))
     config = load_config(ROOT/"configs"/"example.json")
     certificate = tmp_path/"range.json"
@@ -106,7 +106,7 @@ def test_resume_binds_certificate_contents(tmp_path, monkeypatch):
 
 
 def test_query_initialization_failure_releases_run_lock(tmp_path, monkeypatch):
-    import corrective_fusion.physical_workflow as module
+    import deltatilt.physical_workflow as module
     monkeypatch.setattr(module, "FrozenBase", lambda flow, domain: SimpleNamespace(domain=domain))
     def failing_query(*args, **kwargs):
         raise RuntimeError("intentional_source_identity_failure")

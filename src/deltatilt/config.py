@@ -12,7 +12,7 @@ from .molecules import MOLECULE_LABELS
 def load_preset(name):
     if name not in {"physical", "development", "example", "aspirin", "3bpa", "ethanol"}:
         raise ValueError(f"未知预设：{name}")
-    config = json.loads(files("corrective_fusion").joinpath("defaults", name + ".json").read_text(encoding="utf-8"))
+    config = json.loads(files(__package__).joinpath("defaults", name + ".json").read_text(encoding="utf-8"))
     config.update(project_root=str(Path.cwd()), config_file="preset:" + name)
     return config
 
@@ -115,17 +115,27 @@ def validate_physical_config(config):
                                     require_fields=config.get("mode") != "controlled_engineering_fixture")
     if p["rbf_centers"] != 128:
         raise ValueError("活动稿要求全部128 RBF；工程示例也不降维")
+    protocol=p.get("inference_protocol","legacy")
+    if protocol not in ("legacy","paired_delta_v2"):
+        raise ValueError("未知物理推断协议")
+    delta=protocol=="paired_delta_v2"
+    if delta:
+        n_norm=p.get("reference_normalizer_points")
+        if not isinstance(n_norm,int) or isinstance(n_norm,bool) or n_norm<4 or n_norm%2:
+            raise ValueError("独立参考常数 bank 须为正的完整反对偶对")
     exact = {
         "temperature_versions": [0.8, 1.0, 1.2], "bandwidth_multipliers": [0.5, 1.0, 2.0],
         "penalties": [0.1, 1, 10], "quota_numerators": list(range(1, 8)),
-        "folds": 4, "newton_steps": 12, "backtracking_trials": 8, "l1_radius": 2,
+        "folds": 4, "l1_radius": 2,
         "n_star_menu": [128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096],
         "cost_test_points": [128, 192, 256, 384, 512, 768, 1024, 1536, 2048],
         "source_order": ["off23_large", "off23_medium", "aimnet2_mean", "off24_medium"],
         "minimum_gain": 0.05, "constant_point_tolerance": 0.002,
-        "reference_control": "gfn2-xtb",
-        "energy_measure": "hf_target",
+        "reference_control": "pilot_four_source" if delta else "gfn2-xtb",
+        "energy_measure": "q0" if delta else "hf_target",
     }
+    if delta:
+        exact.update(solver_gap_tolerance=1e-6, solver_max_steps=1200)
     for field, expected in exact.items():
         if p.get(field) != expected:
             raise ValueError(f"配置 {field} 与方法配置不一致")
@@ -172,7 +182,9 @@ def validate_physical_config(config):
                  "production": 512, "dictionary_points": 4096, "reference_hf": 512,
                  "reference_hf_prefixes": [512, 1024, 1536, 2048],
                  "reference_pilot": 256, "reference_cheap": 2 ** 18,
-                 "bank_prefixes": [2 ** i for i in range(18, 23)]}
+                 "bank_prefixes": [2**18] if delta else [2 ** i for i in range(18, 23)]}
+        if delta:
+            sizes["reference_normalizer_points"] = 2**20
         for field, expected in sizes.items():
             if p.get(field) != expected:
                 raise ValueError(f"正式配置 {field} 与活动稿不一致；缩样本只能使用明确工程示例")
@@ -220,7 +232,7 @@ def preflight(config, *, include_flows=True):
                 if mol_id is not None:
                     label = f"{mol_id} {label}"
                 check(label, hf_cfg.get("python"))
-            if config["physical"]["reference_mode"] == "nested_control_variate":
+            if config["physical"]["reference_mode"] == "nested_control_variate" and config["physical"].get("reference_control")=="gfn2-xtb":
                 check("xTB executable", config["xtb"]["executable"])
         for name in ("range_certificate", "regional_law_certificate", "reference_ranges", "runtime_certificate", "constant_contribution_certificate"):
             value = config["physical"].get(name)

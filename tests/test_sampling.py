@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from corrective_fusion.sampling import (
+from deltatilt.sampling import (
     BoxSplineFlow, FABConfig, FABTrainer, FlowConfig, FrozenBase,
     ReferenceMixture, ReferenceState,
     SamplerFailed, SamplingExhausted, antithetic_pre_bank, coupled_regional_sample,
@@ -371,8 +371,8 @@ def test_fab_ais_deduplicates_to_exact_33_target_calls_with_identical_weights():
 
 def test_dual_region_warmstart_preserves_domain_and_populates_both_regions():
     import inspect
-    from corrective_fusion.backends.coordinates import MolecularDomain, build_zmatrix
-    from corrective_fusion.sampling import warmstart_flow_on_domain
+    from deltatilt.backends.coordinates import MolecularDomain, build_zmatrix
+    from deltatilt.sampling import warmstart_flow_on_domain
 
     sig = inspect.signature(warmstart_flow_on_domain)
     assert sig.parameters["target_legal_rate"].default == 0.50
@@ -421,13 +421,13 @@ def test_dual_region_warmstart_preserves_domain_and_populates_both_regions():
 
 def test_flow_train_paper_mode_blocks_failed_warmstart_gate(tmp_path, monkeypatch):
     import json
-    from corrective_fusion import cli
-    from corrective_fusion.backends.coordinates import MolecularDomain, build_zmatrix
-    import corrective_fusion.backends.potentials as potentials
-    import corrective_fusion.backends.prepare as prepare
-    from corrective_fusion.config import load_preset
-    from corrective_fusion.runtime import RunError
-    import corrective_fusion.sampling.training as training
+    from deltatilt import cli
+    from deltatilt.backends.coordinates import MolecularDomain, build_zmatrix
+    import deltatilt.backends.potentials as potentials
+    import deltatilt.backends.prepare as prepare
+    from deltatilt.config import load_preset
+    from deltatilt.runtime import RunError
+    import deltatilt.sampling.training as training
 
     xyz = np.array([[-.3, .92, 0.], [0., 0., 0.], [1.45, 0., 0.], [1.75, -.5, .77]])
     bonds = [[0, 1, 1], [1, 2, 1], [2, 3, 1]]

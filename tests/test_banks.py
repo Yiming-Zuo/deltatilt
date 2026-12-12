@@ -4,12 +4,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from corrective_fusion.banks import BankManager, certify_streaming_constants
-from corrective_fusion.examples import AnalyticSystem
-from corrective_fusion.physical.calibration import Candidate
-from corrective_fusion.physical.constants import PositiveControls, certify_positive_constants
-from corrective_fusion.sampling.flow import BoxSplineFlow, FlowConfig
-from corrective_fusion.sampling.rejection import FrozenBase
+from deltatilt.banks import BankManager, certify_streaming_constants
+from deltatilt.examples import AnalyticSystem
+from deltatilt.physical.calibration import Candidate
+from deltatilt.physical.constants import PositiveControls, certify_positive_constants
+from deltatilt.sampling.flow import BoxSplineFlow, FlowConfig
+from deltatilt.sampling.rejection import FrozenBase
 
 
 def base_and_queries():
@@ -135,7 +135,7 @@ def test_missing_interior_proof_is_uncertified_without_fallback(tmp_path):
 
 
 def test_resume_recovers_atomic_raw_chunk_before_rng_state_commit(tmp_path, monkeypatch):
-    import corrective_fusion.banks as bank_module
+    import deltatilt.banks as bank_module
 
     system, base, query, _ = base_and_queries()
     settings = dict(looks=[512], dictionary_size=128, chunk_pairs=17)

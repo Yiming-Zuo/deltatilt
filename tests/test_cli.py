@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from corrective_fusion import cli
-from corrective_fusion.config import load_config
+from deltatilt import cli
+from deltatilt.config import load_config
 
 PROJECT=Path(__file__).resolve().parents[1]
 
@@ -49,7 +49,7 @@ def test_default_jobs_preserve_pairing_and_untriggered_aspirin_reserve(capsys):
 @pytest.mark.parametrize('molecule', ['ethanol', 'aspirin', '3bpa'])
 @pytest.mark.parametrize('boundary', ['negative', 'negative_count', 'upper'])
 def test_train_rejects_invalid_job_index_before_training(molecule,boundary,monkeypatch,capsys):
-    import corrective_fusion.mechanism.training as training
+    import deltatilt.mechanism.training as training
 
     config = str(PROJECT / f'configs/{molecule}.json')
     cli.main(['training-jobs', config])
@@ -73,7 +73,7 @@ def test_train_rejects_invalid_job_index_before_training(molecule,boundary,monke
 @pytest.mark.parametrize('molecule', ['ethanol', 'aspirin', '3bpa'])
 @pytest.mark.parametrize('selection', ['first', 'last', 'all'])
 def test_train_preserves_valid_job_selection(molecule,selection,monkeypatch,capsys):
-    import corrective_fusion.mechanism.training as training
+    import deltatilt.mechanism.training as training
 
     config = str(PROJECT / f'configs/{molecule}.json')
     cli.main(['training-jobs', config])
@@ -98,7 +98,7 @@ def test_train_preserves_valid_job_selection(molecule,selection,monkeypatch,caps
 
 
 def test_confirm_uses_one_test_event_for_two_frozen_branches(tmp_path,monkeypatch,capsys):
-    import corrective_fusion.mechanism as mechanism
+    import deltatilt.mechanism as mechanism
     root=tmp_path/'joint';root.mkdir();(root/'fit-pivot.json').write_text('{}')
     calls=[]
     def confirm(inputs,frozen_paths,output_dir,*,budget):
@@ -125,7 +125,7 @@ def test_confirm_uses_one_test_event_for_two_frozen_branches(tmp_path,monkeypatc
     ('spectral.nu',[.05,1.95]),('train.learning_rate',.02),
 ])
 def test_unsupported_mechanism_config_changes_are_not_silently_ignored(field,value):
-    from corrective_fusion.mechanism.config import validate_mechanism_config
+    from deltatilt.mechanism.config import validate_mechanism_config
     config=load_config(PROJECT/'configs/aspirin.json')
     pieces=field.split('.');target=config
     for part in pieces[:-1]:target=target[part]
@@ -135,7 +135,7 @@ def test_unsupported_mechanism_config_changes_are_not_silently_ignored(field,val
 
 
 def test_joint_config_requires_one_pivot_and_explicit_spectral_contract():
-    from corrective_fusion.mechanism.config import validate_joint_mechanism_configs,spectral_config_from_dict
+    from deltatilt.mechanism.config import validate_joint_mechanism_configs,spectral_config_from_dict
     configs={name:load_config(PROJECT/f'configs/{name}.json') for name in ('aspirin','3bpa')}
     validate_joint_mechanism_configs(configs)
     spectral=spectral_config_from_dict(configs['aspirin']['spectral'])
@@ -147,7 +147,7 @@ def test_joint_config_requires_one_pivot_and_explicit_spectral_contract():
 
 
 def test_conditional_aspirin_jobs_do_not_claim_expanded_confirmation():
-    from corrective_fusion.mechanism.config import validate_mechanism_config
+    from deltatilt.mechanism.config import validate_mechanism_config
     config=load_config(PROJECT/'configs/aspirin.json');config['conditional_aspirin']=True
     validate_mechanism_config(config,for_inference=False)
     with pytest.raises(ValueError,match='不适用于当前联合推断配置'):
@@ -171,7 +171,7 @@ def test_certify_constants_then_summarize_public_commands(tmp_path):
     manifest_path.write_text(json.dumps(manifest))
 
     result_path = tmp_path / 'cli-constant-result.json'
-    command = [sys.executable, '-m', 'corrective_fusion', 'certify-constants',
+    command = [sys.executable, '-m', 'deltatilt', 'certify-constants',
                '--run-dir', str(tmp_path / 'interface-run'),
                '--partition', str(tmp_path / 'primitive.json'), '--method', 'mv',
                '--output', str(result_path)]
@@ -196,7 +196,7 @@ def test_certify_constants_then_summarize_public_commands(tmp_path):
     for name, value in (('config.json', config), ('panel.json', results), ('certificates.json', certificates)):
         (tmp_path / name).write_text(json.dumps(value))
     output = tmp_path / 'panel-inference.json'
-    summarized = subprocess.run([sys.executable, '-m', 'corrective_fusion', 'summarize', str(tmp_path / 'config.json'),
+    summarized = subprocess.run([sys.executable, '-m', 'deltatilt', 'summarize', str(tmp_path / 'config.json'),
         '--input', str(tmp_path / 'panel.json'), '--certificates', str(tmp_path / 'certificates.json'),
         '--output', str(output)], cwd=PROJECT, capture_output=True, text=True, check=True)
     panel = json.loads(summarized.stdout)

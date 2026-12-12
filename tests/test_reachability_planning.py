@@ -3,11 +3,11 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
-from corrective_fusion.mechanism.intervals import Interval as I
-from corrective_fusion.physical.calibration import CalibrationData, Candidate
-from corrective_fusion.physical.estimation import PRODUCTION_MENU, plan_sample_size, _ratio_upper
-from corrective_fusion.physical.statistics import Interval as PhysicalInterval
-from corrective_fusion.reachability.planning import CandidateBox, PlanningLook, planning_box, ratio_upper_box, _certificate_box
+from deltatilt.mechanism.intervals import Interval as I
+from deltatilt.physical.calibration import CalibrationData, Candidate
+from deltatilt.physical.estimation import PRODUCTION_MENU, plan_sample_size, _ratio_upper
+from deltatilt.physical.statistics import Interval as PhysicalInterval
+from deltatilt.reachability.planning import CandidateBox, PlanningLook, planning_box, ratio_upper_box, _certificate_box
 
 
 def point_bounds(values):

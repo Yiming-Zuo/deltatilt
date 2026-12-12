@@ -5,11 +5,11 @@ import sys
 import numpy as np
 import pytest
 
-from corrective_fusion.config import (effective_hf_config, load_config, load_preset, preflight,
+from deltatilt.config import (effective_hf_config, load_config, load_preset, preflight,
                                       resolve_path, validate_physical_config)
-from corrective_fusion.mechanism.config import validate_mechanism_config
-from corrective_fusion.mechanism.data import _save_dataset, training_jobs
-from corrective_fusion.mechanism.workflow import validate_label_identity
+from deltatilt.mechanism.config import validate_mechanism_config
+from deltatilt.mechanism.data import _save_dataset, training_jobs
+from deltatilt.mechanism.workflow import validate_label_identity
 
 
 @pytest.mark.parametrize('expression', ['${CF_TEST_DATA_ROOT}', '$CF_TEST_DATA_ROOT', '${CF_TEST_DATA_ROOT}/nested'])
@@ -118,10 +118,10 @@ def test_example_preset_does_not_need_repository_configuration_files(monkeypatch
 
 def test_default_seed_is_shared_by_configs_and_runtime_defaults():
     import inspect
-    from corrective_fusion.backends.prepare import prepare_conformers
-    from corrective_fusion.mechanism.data import ROOT_SEED
-    from corrective_fusion.sampling.flow import FlowConfig
-    from corrective_fusion.sampling.training import FABConfig
+    from deltatilt.backends.prepare import prepare_conformers
+    from deltatilt.mechanism.data import ROOT_SEED
+    from deltatilt.sampling.flow import FlowConfig
+    from deltatilt.sampling.training import FABConfig
 
     root = Path(__file__).resolve().parents[1]
     for name in ('physical', 'development', 'example', 'ethanol', 'aspirin', '3bpa'):
@@ -135,7 +135,7 @@ def test_default_seed_is_shared_by_configs_and_runtime_defaults():
 
 
 def test_fab_default_iterations_align_with_50000_replay_updates():
-    from corrective_fusion.sampling.training import FABConfig
+    from deltatilt.sampling.training import FABConfig
 
     assert FABConfig().iterations == 6250
     assert FABConfig().iterations * FABConfig().replay_updates == 50000

@@ -67,6 +67,7 @@ class PhysicalWorkflow:
             from .backends.prepare import validate_frozen_identity
             validate_frozen_identity(molecule, domain)
         self.config, self.settings, self.molecule = config, config["physical"], molecule
+        self.use_delta = self.settings.get("inference_protocol") == "paired_delta_v2"
         self.code = int(molecule[1:]) if molecule.startswith("F") else 901
         self.domain, self.flow = domain, flow
         hf_cfg = effective_hf_config(config, molecule)
@@ -174,6 +175,18 @@ class PhysicalWorkflow:
         return WeightRangeCertificate(bounds, item["certificate_id"], item["provenance"])
 
     def _deployment_interval(self, group, candidate, certificate, raw_weights, regions, *, production_failed=False):
+        if self.use_delta:
+            from .physical.paired_delta import deployment_delta
+            if production_failed:
+                return {"status":"undecided","half_width":None,"reason":"missing_production_prefix"}
+            backup=None
+            split=self.settings.get("use_validation_interval_backup",False)
+            if split:
+                path=self.directory/"stages"/f"g{group}-adoption.json"
+                if path.is_file():
+                    backup=json.loads(path.read_text(encoding="utf-8")).get("validation_interval_backup")
+            return deployment_delta(raw_weights,regions,certificate["estimates"],certificate["log_ratio_variance"],
+                                    rt=self.config["rt_kcal_mol"],alpha=.025 if split else .05,validation_backup=backup)
         if self.settings["interval_branch"] == "general":
             range_certificate = self._range_certificate()
             if production_failed:
@@ -226,10 +239,14 @@ class PhysicalWorkflow:
 
     def run_group(self, group):
         from .banks import BankManager
+        if self.use_delta:
+            from .delta_bank import DeltaBankManager as BankManager
         folder = self.directory / f"g{group}"
         folder.mkdir(parents=True, exist_ok=True)
 
         def interior():
+            if self.use_delta:
+                return {"status":"not_required_for_empirical_bank"}
             rng = random_stream(self.seed, self.code, group, "dictionary")
             seeds = []
             for region in (0, 1):
@@ -270,6 +287,16 @@ class PhysicalWorkflow:
         first_plans, last_plans, planning_attempts = {}, {}, []
 
         def planning_at(certificate_records, candidate):
+            if self.use_delta:
+                from .physical.paired_delta import plan_delta
+                if not certificate_records[candidate.name].get("point_gate"):
+                    return {"n_star":None,"status":"normalizer_unresolved"}
+                cert=certificate_records[candidate.name]
+                return plan_delta(candidate,calibration,dictionary,cert["estimates"],certificate_records["base"]["estimates"],
+                                  cert["log_ratio_variance"],self.settings["n_star_menu"],self.config["rt_kcal_mol"],
+                                  bias_assurance=self.settings.get("planning_bias_assurance",False),
+                                  interval_alpha=.025 if self.settings.get("use_validation_interval_backup",False) else .05,
+                                  groups=self.settings["groups"],batches=self.settings["production_batches"],molecules=4)
             base_ci = mass_intervals(certificate_records["base"])
             candidate_ci = mass_intervals(certificate_records[candidate.name])
             if not certificate_records["base"].get("point_gate") or not certificate_records[candidate.name].get("point_gate"):
@@ -330,6 +357,37 @@ class PhysicalWorkflow:
                                    (f"g{group}-freeze",))
 
         def validate():
+            if self.use_delta:
+                from .physical.paired_delta import validation as paired_validate
+                with np.load(val_constants["bank_file"],allow_pickle=False) as bank:
+                    names=bank["names"].tolist()
+                    if "base" not in names:
+                        raise ValueError("The shared base normalizer is unavailable")
+                    def assess(requested):
+                        tic=time.perf_counter()
+                        t=np.stack([candidates[n].features(dictionary,validation)@candidates[n].alpha for n in requested])
+                        ans=paired_validate(validation.region,validation.log_f-validation.log_pre,t,
+                            [candidates[n].k/8 for n in requested],bank["region"],bank["tilts"][[names.index(n) for n in requested]],
+                            requested,bank_pair_ids=bank["pair_ids"])
+                        return ans,time.perf_counter()-tic
+                    ss_names=[n for n in ("base","ss") if n in names]
+                    result,ss_time=assess(ss_names)
+                    if "mv" in names:
+                        result,mv_time=assess([*ss_names,"mv"])
+                    else:
+                        mv_time=ss_time
+                    result["unavailable_fits"]=[n for n in ("ss","mv") if n not in names]
+                    if self.settings.get("use_validation_interval_backup",False):
+                        from .physical.paired_delta import validation_interval_backup
+                        base_cert=val_constants["certificates"]["base"]
+                        result["validation_interval_backup"]=validation_interval_backup(
+                            validation.log_f-validation.log_pre,validation.region,base_cert["estimates"],
+                            base_cert["log_ratio_variance"],rt=self.config["rt_kcal_mol"])
+
+                result.update(status="ok",baseline_adopted=result["baseline"]=="ss",
+                    multiview_adopted=result["multiview"]=="mv",constant_point_gate=True,
+                    timing_seconds={"ss":ss_time,"mv":mv_time})
+                return result
             certificate = self._range_certificate()
             certs = val_constants["certificates"]
             joint = build_validation_set(validation, dictionary, candidates,
@@ -571,6 +629,9 @@ class PhysicalWorkflow:
                     diagnostics.append({"id": f"g{group['group']}/diagnostic/{name}", "candidate": candidate,
                         "features_fn": function, "constant": diagnostic["constants"]["certificates"][name]})
         reference_settings = dict(self.settings)
+        if self.use_delta:
+            from .delta_molecular import molecular_reference
+            return molecular_reference(self,states,diagnostics,min_hf_points=min_hf_points)
         reference_settings["max_rejection_proposals"] = self.config["limits"]["max_rejection_proposals"]
         if "reference_ranges" in self.certificate_inputs:
             reference_settings["reference_ranges"] = self.certificate_inputs["reference_ranges"]
