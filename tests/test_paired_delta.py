@@ -64,6 +64,7 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch):
         bank_prefixes=[1024],
         reference_normalizer_points=256,
         reference_hf_prefixes=[64, 128],
+        reference_decision="joint_projected_full",
         ablation_variants=[],
     )
     cfg["physical"].pop("newton_steps", None)
@@ -95,7 +96,20 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch):
         system.hf,
         None,
     )
+    from deltatilt.physical.delta_reference import ReferenceMoments
+
+    original_look = ReferenceMoments.look
+
+    def early_pass(self, hf, **kwargs):
+        stats = original_look(self, hf, **kwargs)
+        stats["reference_precision_ok"] = len(hf) == 32
+        return stats
+
+    monkeypatch.setattr(ReferenceMoments, "look", early_pass)
     result = run.run()
+    ref = result["reference"]
+    assert [row["local_pass"] for row in ref["look_history"]] == [True, False]
+    assert ref["n_hf"] == 128 and ref["status"] == "undecided"
     group = result["groups"][0]
     assert "decision" in group, group
     assert group["decision"]["critical"] == 1.645
@@ -187,6 +201,14 @@ def test_panel_label_ratio_counts_one_selection_per_paired_group():
     config["physical"]["reference_decision"] = "joint_projected"
     certified = delta_panel(result, config)
     assert certified["status"] == "pass" and certified["reference_projection"]["pass"]
+    config["physical"].update(reference_decision="joint_projected_full",
+                              reference_hf_prefixes=[512, 1024, 1536, 2048])
+    assert delta_panel(result, config)["status"] == "undecided"
+    for item in result.values():
+        item["reference"]["n_hf"] = 2048
+    assert delta_panel(result, config)["status"] == "undecided"
+    result["F2"]["reference"]["reference_result"]["reference_precision_ok"] = True
+    assert delta_panel(result, config)["status"] == "pass"
     result["F3"]["reference"]["reference_result"]["risk_tail_eligible"] = False
     assert delta_panel(result, config)["status"] == "undecided"
 
@@ -525,3 +547,20 @@ def test_squared_diff_estimator_is_nonnegative_and_cancels_bank_noise_at_zero_mi
         )
     with pytest.raises(ValueError, match="未知风险估计量"):
         stratified_empirical_risk(phi, reg, log_w, bank_phi, reg, alpha, 4, estimator="invalid")
+
+
+def test_paper_planning_uses_bias_reserve_and_extended_menu():
+    from deltatilt.config import load_preset
+    from deltatilt.physical.paired_delta import bias_planning_factor, choose_precision_count
+
+    settings = load_preset("physical")["physical"]
+    assert bias_planning_factor(5, 4, 4) == pytest.approx(2.648, abs=0.0005)
+    assert settings["use_validation_interval_backup"] and settings["reference_decision"] == "joint_projected_full"
+    assert settings["planning_limits"] == {"halfwidth_limit": 0.078, "bias_limit": 0.0365}
+    for chi, expected in [(0.001, 512), (1, 8192), (1.5, 12288), (2, None)]:
+        plan = choose_precision_count(
+            0.5, [chi, chi], 0.5, 0.0, settings["n_star_menu"], 0.59616,
+            bias_assurance=settings["planning_bias_assurance"], interval_alpha=0.025,
+            **settings["planning_limits"],
+        )
+        assert plan["n_star"] == expected

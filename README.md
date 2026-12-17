@@ -14,11 +14,12 @@ pip install -r requirements.txt
 
 Alternatively, run `conda env create -f environment.yml`. `requirements.txt` lists the runtime dependencies explicitly and installs this package. Optional dependency groups are also available in `pyproject.toml`.
 
-Psi4 and xTB run in separate environments:
+The confirmation panel uses GPU4PySCF. Set GPU4PYSCF_PYTHON to the Python executable in that environment. Development and numerical checks use Psi4. xTB runs separately.
 
 ```bash
 conda env create -f environments/psi4.yml
 conda env create -f environments/xtb.yml
+export GPU4PYSCF_PYTHON=/path/to/gpu4pyscf-environment/bin/python
 export PSI4_PYTHON=/path/to/psi4-environment/bin/python
 export XTB_EXECUTABLE=/path/to/xtb-environment/bin/xtb
 ```
@@ -31,6 +32,8 @@ Configure the original data paths in `configs/ethanol.json`, `configs/aspirin.js
 
 - rMD17 version 4: ethanol and aspirin NPZ files, including original frame indices.
 - [3BPA](https://github.com/davkovacs/BOTNet-datasets/tree/29e6d467317e4b5967b7ea5cbee54de953fa0d45/dataset_3BPA): original 300 K training and test XYZ files.
+
+For the confirmation panel, the planning limits are 0.078 kcal/mol for the interval half-width and 0.0365 kcal/mol for the bias bound including the uncertainty allowance (SI S9.4). Production counts range from 512 to 12,288. The reference records all four cumulative looks and uses 2,048 DFT labels for the main analysis.
 
 The physical experiments use MDEA for development and 1,2-BDO, MMEA, MMP and DEG for confirmation. Commands accept these names; the corresponding data identifiers are D0 and F1–F4.
 

@@ -296,7 +296,8 @@ class PhysicalWorkflow:
                                   cert["log_ratio_variance"],self.settings["n_star_menu"],self.config["rt_kcal_mol"],
                                   bias_assurance=self.settings.get("planning_bias_assurance",False),
                                   interval_alpha=.025 if self.settings.get("use_validation_interval_backup",False) else .05,
-                                  groups=self.settings["groups"],batches=self.settings["production_batches"],molecules=4)
+                                  groups=self.settings["groups"],batches=self.settings["production_batches"],molecules=4,
+                                  **self.settings.get("planning_limits", {}))
             base_ci = mass_intervals(certificate_records["base"])
             candidate_ci = mass_intervals(certificate_records[candidate.name])
             if not certificate_records["base"].get("point_gate") or not certificate_records[candidate.name].get("point_gate"):

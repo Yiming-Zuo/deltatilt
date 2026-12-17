@@ -39,7 +39,9 @@ def test_missing_formal_assets_are_explicit_and_config_preserves_paper():
     result = preflight(config)
     assert result["status"] in {"inputs_missing", "ready"}
     assert config["physical"]["reference_hf"] == 512
-    assert config["physical"]["n_star_menu"][-1] == 4096
+    assert config["hf"]["backend"] == "gpu4pyscf"
+    assert config["hf"]["python"] == "${GPU4PYSCF_PYTHON}"
+    assert config["physical"]["n_star_menu"] == [512, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288]
     assert config["physical"]["cost_test_points"][-1] == 2048
     config["physical"]["rbf_centers"] = 11
     with pytest.raises(ValueError, match="128"):

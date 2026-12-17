@@ -21,9 +21,6 @@
       ]
     }
   },
-  "hf": {
-    "python": "${PSI4_PYTHON}"
-  },
   "xtb": {
     "executable": "${XTB_EXECUTABLE}"
   }

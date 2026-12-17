@@ -182,6 +182,9 @@ def molecular_reference(workflow, states, diagnostics, *, min_hf_points=None):
         )
 
     prefixes = list(map(int, settings["reference_hf_prefixes"]))
+    # Keep the four-look error allocation even when the main analysis requires the final look.
+    if settings.get("reference_decision") == "joint_projected_full":
+        min_hf_points = prefixes[-1]
     nmax = prefixes[-1] // 2
     if nmax > 1024:
         raise ValueError("Unsupported reference cap")
@@ -278,7 +281,8 @@ def delta_panel(results, config):
     B = config["physical"]["production_batches"]
     if G < 2 or B < 1:
         return {"status": "undecided", "reason": "insufficient_independent_groups"}
-    project = config["physical"].get("reference_decision") == "joint_projected"
+    decision = config["physical"].get("reference_decision")
+    project = decision in ("joint_projected", "joint_projected_full")
     observations = (
         {key: np.empty((2, m, G, B)) for key in ("fixed", "selected", "free", "half")}
         if project
@@ -311,9 +315,11 @@ def delta_panel(results, config):
                 and rs["p_halfwidth"] <= 0.005
                 and rs["free_energy_halfwidth"] <= 0.02
             )
-            if project
+            if decision == "joint_projected"
             else rs.get("reference_precision_ok")
         )
+        if decision == "joint_projected_full":
+            local_ok = local_ok and ref.get("n_hf") == config["physical"]["reference_hf_prefixes"][-1]
         if not local_ok:
             todo[mol] = ref["n_hf"]
         p = rs["p"]

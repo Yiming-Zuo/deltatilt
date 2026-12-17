@@ -136,6 +136,14 @@ def validate_physical_config(config):
     }
     if delta:
         exact.update(solver_gap_tolerance=1e-6, solver_max_steps=1200)
+    if delta and config.get("mode") == "paper":
+        exact.update(
+            n_star_menu=[512, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288],
+            planning_bias_assurance=True,
+            planning_limits={"halfwidth_limit": 0.078, "bias_limit": 0.0365},
+            use_validation_interval_backup=True,
+            reference_decision="joint_projected_full",
+        )
     for field, expected in exact.items():
         if p.get(field) != expected:
             raise ValueError(f"配置 {field} 与方法配置不一致")
