@@ -139,6 +139,7 @@ def validate_physical_config(config):
     if delta and config.get("mode") == "paper":
         exact.update(
             n_star_menu=[512, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288],
+            risk_estimator="second_moment",
             planning_bias_assurance=True,
             planning_limits={"halfwidth_limit": 0.078, "bias_limit": 0.0365},
             use_validation_interval_backup=True,
@@ -193,6 +194,16 @@ def validate_physical_config(config):
                  "bank_prefixes": [2**18] if delta else [2 ** i for i in range(18, 23)]}
         if delta:
             sizes["reference_normalizer_points"] = 2**20
+            for key in ("budget_comparators", "extended_trajectories", "study_banks"):
+                if type(p.get(key, False)) is not bool:
+                    raise ValueError(f"{key} requires an explicit boolean")
+            if p.get("budget_split") is not None:
+                split = tuple(p["budget_split"])
+                if split not in ((128,128,1024), (128,256,896), (256,256,768), (256,512,512), (384,384,512)):
+                    raise ValueError("Unknown S2.1 budget split")
+                if p.get("budget_comparators") or p.get("extended_trajectories") or p.get("study_banks"):
+                    raise ValueError("Run split sensitivity separately from the full deployment")
+                sizes.update(zip(("calibration", "validation", "production"), split))
         for field, expected in sizes.items():
             if p.get(field) != expected:
                 raise ValueError(f"正式配置 {field} 与活动稿不一致；缩样本只能使用明确工程示例")

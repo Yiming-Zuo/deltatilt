@@ -142,6 +142,7 @@
     "l1_radius": 2,
     "minimum_gain": 0.05,
     "n_star_menu": [512, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288],
+    "risk_estimator": "second_moment",
     "planning_bias_assurance": true,
     "planning_limits": {"halfwidth_limit": 0.078, "bias_limit": 0.0365},
     "use_validation_interval_backup": true,

@@ -25,6 +25,7 @@ def run_diagnostics(calibration, dictionary, opt_bank, base_mass, main_candidate
     started = time.perf_counter()
     diagnostic, audit = fit_ablations(
         calibration, dictionary, opt_bank, base_mass, main_candidates, energy_measure=measure,
+        risk_estimator=settings.get("risk_estimator", "squared_diff"),
         checkpoint_path=destination/"search", include_stacking_refit=True,
         progress=lambda variant, index, total: progress(f"diagnostic {variant} {index}/{total}") if index % 50 == 0 or index == total else None)
     candidates = {name: deepcopy(value) for name, value in main_candidates.items()}

@@ -65,6 +65,8 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch):
         reference_normalizer_points=256,
         reference_hf_prefixes=[64, 128],
         reference_decision="joint_projected_full",
+        risk_estimator="second_moment",
+        extended_trajectories=True,
         ablation_variants=[],
     )
     cfg["physical"].pop("newton_steps", None)
@@ -113,6 +115,17 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch):
     group = result["groups"][0]
     assert "decision" in group, group
     assert group["decision"]["critical"] == 1.645
+    assert group["decision"]["estimator"] == "second_moment"
+    from deltatilt.physical.reuse import PREFIXES
+    for method, row in group["production"][0]["methods"].items():
+        assert not row["missing_prefixes"]
+        for size in PREFIXES:
+            endpoint = row["endpoints"][f"prefix_{size}"]
+            assert endpoint["status"] == "complete"
+            estimates = row["reuse"][str(size)]
+            assert set(estimates) == set("PFM")
+            assert estimates["P"]["population"] == pytest.approx(endpoint["estimate"]["population"])
+        assert "prefix_8192" in result["deployment_costs"]["summaries"][method]
     assert group["calibration_constants"]["method"] == "paired_delta"
     assert result["reference"]["protocol"] == "paired_delta_v2", result["reference"]
     assert result["reference"]["control"] == "pilot_four_source"

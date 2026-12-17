@@ -52,11 +52,18 @@ class DeltaBankManager(BankManager):
         )
         tilts = np.zeros((len(names), len(mask)))
         features = []
+        fold_masses = {}
         for j, n in enumerate(names):
             tic = time.perf_counter()
             c = active[n]
             if c.name != "base":
-                tilts[j, mask] = c.features(self.dictionary, selected) @ c.alpha
+                phi = c.features(self.dictionary, selected)
+                tilts[j, mask] = phi @ c.alpha
+                if role == "calibration_bank" and len(c.fold_alpha) == 4:
+                    values = np.exp(-phi @ np.asarray(c.fold_alpha).T)
+                    fold_masses[n] = np.column_stack([
+                        values[selected.region == r].sum(axis=0) / len(mask) for r in (0, 1)
+                    ]).tolist()
             features.append({"candidates": [n], "seconds": time.perf_counter() - tic})
         ids = np.arange(len(mask)) // 2
         tic = time.perf_counter()
@@ -101,6 +108,10 @@ class DeltaBankManager(BankManager):
                 "bank_file": str(path),
                 "bank_name": n,
             }
+            if n in fold_masses:
+                certs[n]["fold_masses"] = fold_masses[n]
+            elif n == "base":
+                certs[n]["fold_masses"] = [m.tolist()] * 4
         for n in candidates.keys() - active.keys():
             certs[n] = {"point_gate": False, "status": "candidate_unavailable"}
         elapsed = time.perf_counter() - tic

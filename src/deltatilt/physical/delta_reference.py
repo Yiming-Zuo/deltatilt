@@ -1,4 +1,4 @@
-"""Shared reference moments and their joint uncertainty, for measured or simulated input rows."""
+"""Shared regional reference moments and their joint uncertainty."""
 
 import numpy as np
 from .paired_delta import control_pilot, nested_reference, reference_columns

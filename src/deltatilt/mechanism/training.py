@@ -257,7 +257,12 @@ def train(config: dict, run_dir, resume=False):
     role, replica = cfg.get("role", "fit"), int(cfg.get("replica", 0))
     smoke = bool(cfg.get("smoke", False))
     mode = "smoke" if smoke else "formal"
-    if molecule == "ethanol":
+    model_config = DEFAULT_MODEL
+    if molecule == "chno":
+        from .homologous import seeds
+        model_config = dict(DEFAULT_MODEL, max_L=cfg["max_L"])
+        init_seed, data_seed = seeds(role, replica, width, cfg["max_L"], root_seed)
+    elif molecule == "ethanol":
         if role != "development" or not 0 <= replica < 4 or width not in (32, 48, 64, 96, 128):
             raise ValueError("ethanol 仅允许五宽度、四副本开发任务")
         init_seed = [1103, 2207, 3301, 4409][replica]
@@ -289,9 +294,15 @@ def train(config: dict, run_dir, resume=False):
     if manifest.get("split_seed", ROOT_SEED) != root_seed:
         raise ValueError("训练配置种子与预处理数据划分不一致")
     expected_train = 450 if molecule == "3bpa" else 950
-    if not smoke and (manifest["sizes"]["train"], manifest["sizes"]["valid"]) != (expected_train, 50):
+    if molecule == "chno":
+        if not smoke and (manifest["smoke"] or manifest["sizes"] != {"train": 1900, "valid": 100}):
+            raise ValueError("Expected formal CHNO splits")
+        # Each structure carries its own N² energy weight in the extxyz file.
+        settings["energy_weight"] = 1.0
+    elif not smoke and (manifest["sizes"]["train"], manifest["sizes"]["valid"]) != (expected_train, 50):
         raise ValueError("正式训练/验证样本量不符")
-    settings["energy_weight"] = float(manifest["atoms"] ** 2)
+    else:
+        settings["energy_weight"] = float(manifest["atoms"] ** 2)
     if run_dir.exists() and any(run_dir.iterdir()) and not resume:
         raise FileExistsError("运行目录非空；恢复须显式 resume=True")
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -300,7 +311,7 @@ def train(config: dict, run_dir, resume=False):
         (run_dir / directory).mkdir(exist_ok=True)
     request = dict(molecule=molecule, width=width, role=role, replica=replica, root_seed=root_seed,
                    init_seed=init_seed, data_seed=data_seed, dtype=dtype, device=device,
-                   mode=mode, versions=actual_versions, model=DEFAULT_MODEL, training=settings,
+                   mode=mode, versions=actual_versions, model=model_config, training=settings,
                    data_dir=str(data_dir), data=manifest, tf32=False, amp=False,
                    checkpoint_selection="正式 epoch≥500 的最小优化验证 EMA 损失；smoke 从 epoch 1 起")
     request["input_files"] = {
@@ -329,7 +340,7 @@ def train(config: dict, run_dir, resume=False):
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cudnn.benchmark = False
     files = {part: data_dir / f"{part}.extxyz" for part in ("train", "valid")}
-    if smoke:
+    if smoke and molecule != "chno":
         for part, source in list(files.items()):
             target = run_dir / f"{part}.extxyz"
             lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -347,7 +358,7 @@ def train(config: dict, run_dir, resume=False):
                    clip_grad=settings["clip_grad"], batch_size=5, valid_batch_size=5, num_workers=0,
                    max_num_epochs=cap, eval_interval=1, error_table="TotalRMSE", plot="False", enable_cueq="False",
                    checkpoints_dir=str(run_dir / "checkpoints"), model_dir=str(run_dir / "models"))
-    options.update(DEFAULT_MODEL)
+    options.update(model_config)
     options["radial_MLP"] = str(DEFAULT_MODEL["radial_MLP"])
     from mace import tools
     from mace.cli import run_train

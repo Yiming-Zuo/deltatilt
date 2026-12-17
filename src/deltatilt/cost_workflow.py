@@ -331,6 +331,10 @@ def compile_costs(directory, setup_report=None, settings=None):
         else:
             config["physical"] = dict(settings)
     physical = config.get("physical", {})
+    endpoints = ["equal_budget", "equal_precision"]
+    if physical.get("extended_trajectories"):
+        from .physical.reuse import PREFIXES
+        endpoints.extend(f"prefix_{size}" for size in PREFIXES)
     molecule = binding.get("molecule", directory.name)
     hf_cfg = effective_hf_config(config, molecule) if isinstance(config.get("hf"), dict) else {}
     workers = hf_cfg.get("workers")
@@ -375,7 +379,7 @@ def compile_costs(directory, setup_report=None, settings=None):
             for batch in range(batches):
                 production = _load(directory / "stages" / f"{prefix}-production-{batch}.json", {})
                 method_output = production.get("methods", {}).get(method, {})
-                for endpoint in ("equal_budget", "equal_precision"):
+                for endpoint in endpoints:
                     observation = method_output.get("endpoints", {}).get(endpoint, {})
                     parts = list(fixed)
                     if observation.get("status") != "complete":
@@ -397,6 +401,9 @@ def compile_costs(directory, setup_report=None, settings=None):
                         parts.append(component("production_postprocessing", observation.get("postprocess_seconds"),
                                                evidence="actual endpoint density/integral/interval timing",
                                                reason=None if observation.get("postprocess_seconds") is not None else "endpoint_postprocessing_time_missing"))
+                        if endpoint.startswith("prefix_"):
+                            parts.append(component("reuse", observation.get("reuse_seconds"),
+                                                   evidence="joint F and M postprocessing"))
                     missing = [{"component": part["name"], "reason": part.get("reason")} for part in parts if part["seconds"] is None]
                     known = sum(part["seconds"] if part["seconds"] is not None else part.get("known_component_seconds", 0.0)
                                 for part in parts)
@@ -425,7 +432,7 @@ def compile_costs(directory, setup_report=None, settings=None):
     summaries = {}
     for method in ("ss", "mv"):
         summaries[method] = {}
-        for endpoint in ("equal_budget", "equal_precision"):
+        for endpoint in endpoints:
             rows = [r for r in records if r["method"] == method and r["endpoint"] == endpoint]
             complete = all(r["cold_start_seconds"] is not None for r in rows)
             summaries[method][endpoint] = dict(expected_groups=groups, batches_per_group=batches,

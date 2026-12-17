@@ -29,16 +29,16 @@ def signed_stacking_tilt(phi, alpha):
 
 
 def fit_ablations(data, dictionary, opt_bank, base_mass, main_candidates, *, energy_measure="q0",
-                  checkpoint_path=None, progress=None, include_stacking_refit=True):
+                  checkpoint_path=None, progress=None, include_stacking_refit=True, risk_estimator="squared_diff"):
 
     variants = ("same_family", "cross_family", "energy")+(("stacking",) if include_stacking_refit else ())
     root = None if checkpoint_path is None else Path(checkpoint_path)
     candidates, audit = fit_candidates(data, dictionary, opt_bank, base_mass, variants=variants,
-                                       energy_measure=energy_measure,
+                                       energy_measure=energy_measure, risk_estimator=risk_estimator,
                                        checkpoint_path=None if root is None else root/"directions",
                                        progress=progress)
     equal, equal_audit = fit_candidates(data, dictionary, opt_bank, base_mass, variants=("equal_energy",),
-                                        grid=SearchGrid(sources=(4,)),
+                                        grid=SearchGrid(sources=(4,)), risk_estimator=risk_estimator,
                                         checkpoint_path=None if root is None else root/"equal_energy",
                                         progress=progress)
     candidates.pop("base", None)

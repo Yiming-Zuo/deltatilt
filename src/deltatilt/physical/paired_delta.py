@@ -1,4 +1,4 @@
-"""Stratified paired delta inference. Input arrays may come from molecular or simulated queries."""
+"""Stratified paired delta inference for regional importance sampling."""
 
 import math
 from functools import lru_cache

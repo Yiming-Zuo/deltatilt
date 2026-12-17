@@ -33,6 +33,10 @@ class CalibrationData:
     sample_ids: np.ndarray
     role: str = "calibration"
 
+    def subset(self, take):
+        return CalibrationData(*(getattr(self, k)[take] for k in self.__dataclass_fields__ if k != "role"),
+                               role=self.role)
+
     def validate(self, require_hf=True):
         n = len(self.y)
         for name in ("region", "log_pre", "log_jac", "source_u", "sample_ids"):
@@ -329,13 +333,13 @@ def folds_by_region(region, sample_ids):
 
 class _SearchCheckpoint:
 
-    def __init__(self, path, data, bank, dictionary, masses, grid, variants, energy_measure):
+    def __init__(self, path, data, bank, dictionary, masses, grid, variants, energy_measure, risk_estimator):
         self.path = None if path is None else Path(path)
         self.records = {}
         if self.path is None:
             return
         self.path.mkdir(parents=True, exist_ok=True)
-        meta = json.loads(json.dumps({"algorithm": "projected_gradient_gap_v2_energy_cv", "risk_estimator": "squared_diff", "dictionary": dictionary.to_dict(),
+        meta = json.loads(json.dumps({"algorithm": "projected_gradient_gap_v2_energy_cv", "risk_estimator": risk_estimator, "dictionary": dictionary.to_dict(),
                                     "grid": vars(grid), "variants": variants, "energy_measure": energy_measure,
                                     "data_role": data.role, "bank_role": bank.role}))
         arrays = {prefix+key: np.asarray(getattr(obj, key)) for prefix, obj in (("cal_", data), ("bank_", bank))
@@ -378,7 +382,7 @@ class _SearchCheckpoint:
                 os.fsync(handle.fileno())
 
 
-def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants=("ss", "mv"), progress=None, checkpoint_path=None, energy_measure=None):
+def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants=("ss", "mv"), progress=None, checkpoint_path=None, energy_measure=None, risk_estimator="squared_diff"):
 
     function_start, function_cpu = time.perf_counter(), time.process_time()
     data.validate()
@@ -392,7 +396,7 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
     grid = SearchGrid() if grid is None else grid
     if "energy" in variants and energy_measure not in ("q0", "hf_target"):
         raise ValueError("energy-fitting 需要显式指定 q0 或历史 hf_target")
-    checkpoint = _SearchCheckpoint(checkpoint_path, data, opt_bank, dictionary, base_mass, grid, variants, energy_measure)
+    checkpoint = _SearchCheckpoint(checkpoint_path, data, opt_bank, dictionary, base_mass, grid, variants, energy_measure, risk_estimator)
     folds = folds_by_region(data.region, data.sample_ids)
     log_w = data.log_f-data.log_pre+np.log(base_mass[data.region])
     query_fractions = np.bincount(data.region, minlength=2)/len(data.region)
@@ -405,7 +409,7 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
     empty, bank_empty = np.zeros((len(data.y), 0)), np.zeros((len(opt_bank.y), 0))
     base_scores = []
     for k in grid.quota_numerators:
-        scores = [stratified_empirical_risk(empty[folds == f], data.region[folds == f], log_w[folds == f], bank_empty, opt_bank.region, np.zeros(0), k) for f in range(4)]
+        scores = [stratified_empirical_risk(empty[folds == f], data.region[folds == f], log_w[folds == f], bank_empty, opt_bank.region, np.zeros(0), k, estimator=risk_estimator) for f in range(4)]
         base_scores.append((float(np.mean(scores)), k))
     score0, k0 = min(base_scores)
     output = {"base": Candidate("base", np.zeros(0), k=k0, score=score0)}
@@ -460,7 +464,7 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
                                 intercept = np.average(residual[train], weights=wt[train])
                                 score = float(np.average((residual[test]-intercept)**2,weights=wt[test]))
                             else:
-                                score = stratified_empirical_risk(phi[test], data.region[test], log_w[test], bp, opt_bank.region, alpha, k)
+                                score = stratified_empirical_risk(phi[test], data.region[test], log_w[test], bp, opt_bank.region, alpha, k, estimator=risk_estimator)
                         if not np.isfinite(score):
                             raise ValueError("非有限校准风险")
                         if saved is None:

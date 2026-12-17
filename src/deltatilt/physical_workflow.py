@@ -13,6 +13,7 @@ from .queries import CandidateFeatures, QueryRunner
 from .runtime import RunError, RunStore, atomic_json, atomic_npz, random_stream
 from .physical.calibration import CalibrationData, Candidate, fit_candidates
 from .physical.dictionary import Dictionary
+from .physical.reuse import PREFIXES, crossfit_plan, estimates
 from .physical.estimation import (deployment_interval, plan_sample_size, stratified_estimate,
                                  IndependentUniformLogLaw, regional_law_deployment_interval, REGIONAL_AMPLITUDES)
 from .physical.inference import WeightRangeCertificate, build_validation_set, nested_adoption
@@ -279,6 +280,7 @@ class PhysicalWorkflow:
 
         def fit():
             candidates, audit = fit_candidates(calibration, dictionary, optimization, infra["base_mass_point"],
+                risk_estimator=self.settings.get("risk_estimator", "squared_diff"),
                 checkpoint_path=folder / "search", progress=lambda variant, index, total: self.progress(f"g{group}-search {variant} {index}/{total}") if index % 50 == 0 or index == total else None)
             atomic_json(folder / "search_audit.json", audit)
             return {"candidates": {key: value.to_dict() for key, value in candidates.items()}, "audit": audit}
@@ -346,6 +348,10 @@ class PhysicalWorkflow:
                 except (ValueError, FloatingPointError, OverflowError, KeyError) as error:
                     plans[name] = {"n_star": None, "status": "planning_unresolved", "reason": str(error)}
                 candidate.n_star = plans[name]["n_star"]
+                if self.use_delta and "planning_limits" in self.settings:
+                    plans[name]["crossfit"] = planning_outcome(candidate, lambda: crossfit_plan(
+                        candidate, calibration, dictionary, certs[name], certs["base"]["estimates"],
+                        self.settings, self.config["rt_kcal_mol"]))
             return {"candidates": {key: value.to_dict() for key, value in candidates.items()}, "plans": plans,
                     "planning_attempts": calibration_constants.get("planning_attempts", planning_attempts),
                     "frozen_before_validation": True}
@@ -369,7 +375,8 @@ class PhysicalWorkflow:
                         t=np.stack([candidates[n].features(dictionary,validation)@candidates[n].alpha for n in requested])
                         ans=paired_validate(validation.region,validation.log_f-validation.log_pre,t,
                             [candidates[n].k/8 for n in requested],bank["region"],bank["tilts"][[names.index(n) for n in requested]],
-                            requested,bank_pair_ids=bank["pair_ids"])
+                            requested,bank_pair_ids=bank["pair_ids"],
+                            estimator=self.settings.get("risk_estimator", "squared_diff"))
                         return ans,time.perf_counter()-tic
                     ss_names=[n for n in ("base","ss") if n in names]
                     result,ss_time=assess(ss_names)
@@ -428,11 +435,15 @@ class PhysicalWorkflow:
             (f"g{group}-freeze", f"g{group}-adoption"))
         if protocol["scheme"] != PRODUCTION_RNG_SCHEME:
             raise RunError("production_protocol_changed", "已冻结生产随机流方案不同，不能混用新耦合证明")
+        reuse_inputs = None
+        if self.use_delta:
+            early = (calibration, validation)
+            reuse_inputs = (early, val_constants["certificates"]["base"]["estimates"], frozen["plans"])
         production = []
         for batch in range(self.settings["production_batches"]):
             name = f"g{group}-production-{batch}"
             try:
-                result = self._stage(name, lambda batch=batch: self._production(group, batch, dictionary, candidates, decision, production_constants),
+                result = self._stage(name, lambda batch=batch: self._production(group, batch, dictionary, candidates, decision, production_constants, reuse_inputs),
                                      (f"g{group}-adoption", f"g{group}-production-constants", f"g{group}-production-protocol"))
                 if result.get("production_rng_scheme") != PRODUCTION_RNG_SCHEME:
                     raise RunError("production_protocol_changed", "旧生产产物不能充当当前独立区域随机流")
@@ -451,12 +462,31 @@ class PhysicalWorkflow:
                 lambda: run_diagnostics(calibration, dictionary, optimization, infra["base_mass_point"], candidates,
                     self.base, self.queries, folder / "diagnostics", self.settings, self.seed, self.code, group,
                     boxes, self.progress), (f"g{group}-freeze",))
+        if self.settings.get("budget_comparators", False):
+            from .physical.comparators import run_comparators
+            selected = decision["multiview"]
+            for batch, row in enumerate(production):
+                row["comparators"] = self._stage(
+                    f"g{group}-comparators-{batch}",
+                    lambda: run_comparators(
+                        self, group, batch, calibration, validation, dictionary, candidates[selected],
+                        val_constants["certificates"]["base"]["estimates"],
+                        production_constants["certificates"][selected]["estimates"],
+                        row["methods"]["mv"]["data"]),
+                    (f"g{group}-production-{batch}",))
         self._group_results.append(result)
         return result
 
-    def _production(self, group, batch, dictionary, candidates, decision, constants):
+    def _production(self, group, batch, dictionary, candidates, decision, constants, reuse_inputs=None):
         deployed = {"ss": candidates[decision["baseline"]], "mv": candidates[decision["multiview"]]}
-        counts = {method: max(self.settings["production"], candidate.n_star or 0) for method, candidate in deployed.items()}
+        prefixes = {}
+        for method, candidate in deployed.items():
+            requested = {self.settings["production"], candidate.n_star}
+            if reuse_inputs and self.settings.get("extended_trajectories", False):
+                requested.update(PREFIXES)
+                requested.add(reuse_inputs[2][candidate.name].get("crossfit", {}).get("n_star"))
+            prefixes[method] = sorted(requested - {None})
+        counts = {method: max(ns) for method, ns in prefixes.items()}
         functions = {method: CandidateFeatures(candidate, dictionary, self.base, self.queries, f"production/{method}")
                      for method, candidate in deployed.items()}
         regional = {method: {} for method in deployed}
@@ -467,7 +497,7 @@ class PhysicalWorkflow:
                          for method, candidate in deployed.items()}
             if region == 1:
                 for method, candidate in deployed.items():
-                    feasible = [n for n in (self.settings["production"], candidate.n_star)
+                    feasible = [n for n in prefixes[method]
                                 if n is not None and len(regional[method][0].y) >= n * candidate.k // 8]
                     requested[method] = (max(feasible) * (8 - candidate.k) // 8) if feasible else 0
             if not any(requested.values()):
@@ -495,7 +525,7 @@ class PhysicalWorkflow:
         for method, candidate in deployed.items():
             available = 8 * min(len(regional[method][0].y) // candidate.k,
                                 len(regional[method][1].y) // (8 - candidate.k))
-            feasible = [n for n in (self.settings["production"], candidate.n_star) if n is not None and n <= available]
+            feasible = [n for n in prefixes[method] if n is not None and n <= available]
             n = max(feasible, default=0)
             y, ids = np.empty((n, self.domain.dimension)), np.empty(n, dtype=np.int64)
             regions = (np.arange(n) % 8 >= candidate.k).astype(int)
@@ -531,7 +561,10 @@ class PhysicalWorkflow:
                        phi=phi, alpha=candidate.alpha, hf_kcal_mol=np.asarray([energies[key][0] for key in keys]),
                        hf_success=np.isfinite(log_f))
             endpoints = {}
-            for endpoint, prefix in (("equal_budget", self.settings["production"]), ("equal_precision", candidate.n_star)):
+            schedule = {"equal_budget": self.settings["production"], "equal_precision": candidate.n_star}
+            if reuse_inputs and self.settings.get("extended_trajectories"):
+                schedule.update({f"prefix_{size}": size for size in PREFIXES})
+            for endpoint, prefix in schedule.items():
                 if prefix is None:
                     endpoints[endpoint] = {"status": "undecided", "reason": "no_nstar_frozen_on_calibration"}
                     continue
@@ -564,6 +597,23 @@ class PhysicalWorkflow:
                     "extra_study_points": n - prefix}
             results[method] = {"candidate": candidate.name, "quota_k": candidate.k, "n_star": candidate.n_star,
                                "data": str(path), "endpoints": endpoints, "available_balanced_prefix": available}
+            if reuse_inputs:
+                early, base_mass, plans = reuse_inputs
+                block = (np.concatenate([d.region for d in early]),
+                         np.concatenate([d.log_f - d.log_pre for d in early]),
+                         np.concatenate([candidate.features(dictionary,d) @ candidate.alpha for d in early]))
+                curve = {}
+                tilt = phi @ candidate.alpha
+                for size in prefixes[method]:
+                    if size <= n and np.isfinite(log_f[:size]).all():
+                        prod = (regions[:size], log_f[:size]-log_pre[:size], tilt[:size])
+                        started = time.perf_counter()
+                        curve[str(size)] = estimates(block, prod, base_mass, cert["estimates"],
+                                                     self.config["rt_kcal_mol"])
+                        if f"prefix_{size}" in endpoints:
+                            endpoints[f"prefix_{size}"]["reuse_seconds"] = time.perf_counter() - started
+                results[method].update(reuse=curve, n_star_cf=plans[candidate.name].get("crossfit", {}).get("n_star"),
+                                       missing_prefixes=[x for x in prefixes[method] if str(x) not in curve])
         complete = all(endpoint["status"] != "failed" for method in results.values() for endpoint in method["endpoints"].values())
         anchors = json.loads((self.directory / "stages" / f"g{group}-deployment-anchors.json").read_text())
         return {"status": "complete" if complete else "partially_failed", "group": group, "batch": batch, "methods": results,
@@ -599,6 +649,10 @@ class PhysicalWorkflow:
             atomic_json(self.directory / "result.json", result)
             from .cost_workflow import compile_costs
             result["deployment_costs"] = compile_costs(self.directory, self.setup_report, self.settings)
+            if self.settings.get("study_banks") and result["status"] == "complete":
+                from .physical.study_banks import export_banks
+                result["study_banks"] = self._stage("study-banks", lambda: export_banks(self, groups),
+                                                    ("common-reference",))
             atomic_json(self.directory / "result.json", result)
             return result
         finally:
