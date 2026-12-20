@@ -52,7 +52,9 @@ def forecast(reference, fit, region, log_jac_over_q, *, fixed_weights=None):
         a = cap[-1, -1] - cap[-1, i]
         d = gram[-1, -1] + gram[i, i] - 2 * gram[-1, i]
         vs, vw, c = cov[-1, -1], cov[i, i], cov[-1, i]
-        for pairing, r, shared in (("matched", 1, c), ("cross", 1, 0.0), ("average", 4, c)):
+        for pairing, r, shared in (
+            ("matched", 1, c), ("cross", 1, 0.0), ("average", 4, c), ("cross_average", 4, 0.0)
+        ):
             b = a + (vs - shared) / r
             h = d + (vs + vw - 2 * shared) / r
             if min(h, d) <= 0:
@@ -64,7 +66,8 @@ def forecast(reference, fit, region, log_jac_over_q, *, fixed_weights=None):
                 H=h,
                 A=a,
                 D=d,
-                C=c,
+                C=shared,
+                matched_covariance=c,
                 Vs=vs,
                 Vw=vw,
                 predicted_gain=b * b / h,
@@ -90,9 +93,9 @@ def fit_outputs(outputs, region, log_jac_over_q):
 def pairings(strong, weak):
     if strong.shape != weak.shape or len(strong) != 16:
         raise ValueError("Need 16 matching seed outputs")
-    for mode in ("matched", "cross", "average"):
-        r = 4 if mode == "average" else 1
-        paired = np.roll(weak, 8, axis=0) if mode == "cross" else weak
+    for mode in ("matched", "cross", "average", "cross_average"):
+        r = 4 if mode in ("average", "cross_average") else 1
+        paired = np.roll(weak, 8, axis=0) if mode in ("cross", "cross_average") else weak
         for i in range(0, 16, r):
             s = strong[i : i + r].mean(0)
             yield mode, i // r, s, s - paired[i : i + r].mean(0)

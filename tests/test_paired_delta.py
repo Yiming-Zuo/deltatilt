@@ -49,7 +49,8 @@ def test_reference_four_looks_and_monotone_transform_share_one_interval():
     np.testing.assert_allclose(result["free_energy_interval"], expected)
 
 
-def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing_state", [False, True])
+def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch, missing_state):
     from deltatilt.config import load_preset
     from deltatilt.examples import AnalyticSystem
     from deltatilt.physical.calibration import SearchGrid, fit_candidates
@@ -98,6 +99,24 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch):
         system.hf,
         None,
     )
+    if missing_state:
+        from deltatilt.delta_bank import DeltaBankManager
+        evaluate = DeltaBankManager.evaluate
+
+        def missing_ss(self, candidates, role, **kwargs):
+            result = evaluate(self, candidates, role, **kwargs)
+            if role == "validation_bank":
+                result["certificates"]["ss"]["point_gate"] = False
+            return result
+
+        monkeypatch.setattr(DeltaBankManager, "evaluate", missing_ss)
+        result = run.run()
+        group = result["groups"][0]
+        assert group["status"] == "unresolved"
+        assert group["adoption"]["missing"] == ["ss"]
+        assert group["production"] == []
+        assert not (tmp_path / "run/stages/g0-production-constants.json").exists()
+        return
     from deltatilt.physical.delta_reference import ReferenceMoments
 
     original_look = ReferenceMoments.look
@@ -577,3 +596,19 @@ def test_paper_planning_uses_bias_reserve_and_extended_menu():
             **settings["planning_limits"],
         )
         assert plan["n_star"] == expected
+
+
+def test_deployment_distinguishes_missing_bounds_from_screen_failures():
+    from deltatilt.physical.paired_delta import deployment_decision
+    r = np.arange(32) % 2
+    t = np.zeros((3,len(r)))
+    names = ["base","ss","mv"]
+    def decide(n=3):
+        return deployment_decision(r,np.linspace(-.2,.2,len(r)),t[:n],[.5]*n,r,t[:n],names[:n])
+    assert decide(2)["status"] == "unresolved"
+    result = decide()
+    assert result["status"] == "ok"
+    assert result["baseline"] == result["multiview"] == "base"
+    assert not result["comparisons"]["ss_vs_base"]["eligible"]
+    t[2,0] = np.nan
+    assert decide()["reason"] == "bound_unavailable"

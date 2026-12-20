@@ -5,7 +5,7 @@ import time
 import numpy as np
 
 from .banks import BankManager
-from .physical.ablations import fit_ablations, signed_stacking_tilt
+from .physical.ablations import DIAGNOSTIC_ENERGY, fit_ablations, signed_stacking_tilt
 from .runtime import atomic_json, json_value
 
 
@@ -25,6 +25,7 @@ def run_diagnostics(calibration, dictionary, opt_bank, base_mass, main_candidate
     started = time.perf_counter()
     diagnostic, audit = fit_ablations(
         calibration, dictionary, opt_bank, base_mass, main_candidates, energy_measure=measure,
+        compare_objectives=settings.get("inference_protocol") == "paired_delta_v2",
         risk_estimator=settings.get("risk_estimator", "squared_diff"),
         checkpoint_path=destination/"search", include_stacking_refit=True,
         progress=lambda variant, index, total: progress(f"diagnostic {variant} {index}/{total}") if index % 50 == 0 or index == total else None)
@@ -34,8 +35,12 @@ def run_diagnostics(calibration, dictionary, opt_bank, base_mass, main_candidate
     for name, candidate in candidates.items():
         metadata[name] = {"role": "frozen_candidate_reference_diagnostic", "production_arm": False,
                           "adoption_filter": False, "quota_k": candidate.k,
-                          "refitted": name in ("same_family", "cross_family", "energy", "equal_energy", "stacking"),
-                          "denominator_candidate": "ss", "energy_measure": measure if name == "energy" else None,
+                          "refitted": name in ("same_family", "cross_family", "energy", "energy_full", "energy_target",
+                                               "energy_target_full", "risk_half", "equal_energy", "stacking"),
+                          "denominator_candidate": "deployed_ss_on_reference",
+                          "evaluation": "diagnostic" if name in DIAGNOSTIC_ENERGY else "reference",
+                          "energy_measure": ("hf_target" if name.startswith("energy_target") else measure)
+                                            if candidate.variant == "energy" else None,
                           "candidate_status": candidate.status, "reference_evaluable": candidate.status == "ok"}
 
     equivalence = {"status": "unresolved"}
@@ -86,6 +91,6 @@ def run_diagnostics(calibration, dictionary, opt_bank, base_mass, main_candidate
     result = {"candidates": {name: candidate.to_dict() for name, candidate in candidates.items()},
               "constants": constants, "audit": audit, "metadata": metadata, "stacking_equivalence": equivalence,
               "status": "complete" if all(c.status == "ok" for c in candidates.values()) else "partially_unresolved",
-              "query_roles": {"fitting": "original_calibration", "normalization": "independent_diagnostic_bank", "risk": "future_common_independent_reference"}}
+              "query_roles": {"fitting": "original_calibration", "normalization": "independent_diagnostic_bank", "risk": "per_candidate_evaluation_in_metadata"}}
     atomic_json(destination/"diagnostics.json", result)
     return json_value(result)

@@ -186,7 +186,10 @@ def group_stage(stage, folder, prior=None, grid=None):
         fits = {key: Candidate.from_dict(fits[key]) for key in ("same_family", "cross_family", "mv")}
     risks = forecasts.refit_risks(deployed, dictionary, cal, opt, masses, diag, grid=grid, fits=fits)
     p = prior["reference"]["reference_result"]["p"]
-    return {key: value * (p * (1 - p)) ** 2 for key, value in risks.items()}
+    output = {key: value * (p * (1 - p)) ** 2 for key, value in risks.items()}
+    if "energy_target" in group.get("diagnostics", {}).get("candidates", {}):
+        output["objectives"] = forecasts.objective_risks(group, prior["reference"], dictionary, diag)
+    return output
 
 
 def panel_summary(root):
@@ -216,6 +219,16 @@ def panel_summary(root):
     signed = np.asarray([r["validate"]["signed"] for r in rows])
     t2 = {k: sum(r["t2"][k] for r in rows) for k in ("baseline", "same_family", "cross_family", "mv")}
     gain = t2["baseline"] - t2["mv"]
+    objectives = [r["t2"]["objectives"] for r in rows if "objectives" in r["t2"]]
+    objective_ratios = {}
+    if objectives:
+        if len(objectives) != len(rows):
+            raise ValueError("Incomplete objective comparison")
+        for key, subset in [("panel", objectives)] + [
+            (f"F{i+1}", objectives[5*i:5*i+5]) for i in range(4)
+        ]:
+            denominator = sum(x["ss"] for x in subset)
+            objective_ratios[key] = {k: sum(x[k] for x in subset) / denominator for k in subset[0]}
     predicted = [v for r in rows for v in r["joint"]["forecast"].values()]
     measured = [r["validate"]["joint"] for r in rows]
 
@@ -225,13 +238,16 @@ def panel_summary(root):
     ratios = {}
     for count in (3, 4):
         for weak in ("32", "96"):
-            for mode in ("matched", "cross", "average"):
+            for mode in ("matched", "cross", "average", "cross_average"):
                 units = [
                     s["raw"]
                     for r in rows[: count * 5]
                     for s in r["score"][weak]["scores"]
                     if s["mode"] == mode
                 ]
+                expected = count * (4 if mode in ("average", "cross_average") else 16)
+                if len(units) != expected * 5:
+                    raise ValueError(f"Incomplete pairing {weak}-{mode}")
                 baseline = sum(u["baseline"]["J"] for u in units)
                 ratios[f"{count}-{weak}-{mode}"] = dict(
                     units=len(units) // 5,
@@ -239,6 +255,7 @@ def panel_summary(root):
                     better=sum(u["C12"]["J"] < u["C1"]["J"] for u in units) // 5,
                 )
     return dict(
+        objective_risk_ratios=objective_ratios,
         t0=proxies,
         observed=empirical.sum(0) / empirical[:, 0].sum(),
         t1=dict(

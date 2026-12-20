@@ -14,7 +14,7 @@ def proxies(outputs, steps, off24):
     for i, s in enumerate(strong):
         yield f"uncorrected-{i}", s
     for mode, i, s, d in pairings(strong, weak):
-        if mode != "average":
+        if mode in ("matched", "cross"):
             for rule in ("C1", "C12"):
                 yield f"{mode}-{rule}-{i}", s + steps[f"96-{mode}"][rule] * d
 
@@ -147,3 +147,40 @@ def refit_risks(ss_deployed, dictionary, cal, optimization, base_mass, diagnosti
     if base <= 0:
         raise ValueError("Undefined risk ratio")
     return {"baseline": base, **{k: risk(c) for k, c in fits.items() if k != "base"}}
+
+
+def objective_risks(group, reference, dictionary, diagnostic):
+    """Table 2 and S6.4 use a common deployed SS denominator on the independent reference."""
+    from .ablations import DIAGNOSTIC_ENERGY, REFERENCE_ENERGY
+    from .calibration import Candidate
+
+    if len(diagnostic.region) != 65536 or np.count_nonzero(diagnostic.region == 0) != 32768:
+        raise ValueError("Expected 32768 diagnostic observations per region")
+    if reference["n_hf"] != 2048 or not reference["local_ok"]:
+        raise ValueError("Independent reference unresolved")
+    stats = reference["reference_result"]
+    risks = dict(zip(reference["state_names"], stats["state_risks"], strict=True))
+    prefix = f"g{group['group']}/"
+    result = {"ss": risks[prefix + "ss"]["point"]}
+    if result["ss"] <= 0:
+        raise ValueError("Nonpositive deployed SS risk")
+    details = group["diagnostics"]
+    certs = details["constants"]["certificates"]
+    for name in REFERENCE_ENERGY:
+        result[name] = risks[prefix + "diagnostic/" + name]["point"]
+    lw = diagnostic.log_f - diagnostic.log_pre
+    p = stats["p"]
+    for name in DIAGNOSTIC_ENERGY:
+        c = Candidate.from_dict(details["candidates"][name])
+        if c.status != "ok" or not all(certs[key]["point_gate"] for key in ("base", name)):
+            raise ValueError(f"Unresolved diagnostic candidate {name}")
+        t = candidate_tilt(c, dictionary, diagnostic)
+        risk = 0.
+        for r, take in enumerate(masks(diagnostic.region)):
+            z = certs[name]["estimates"][r] / certs["base"]["estimates"][r]
+            log_k = np.log(z * take.sum()) + logsumexp(2 * lw[take] + t[take]) - 2 * logsumexp(lw[take])
+            risk += np.expm1(log_k) / (c.k / 8 if r == 0 else 1 - c.k / 8)
+        result[name] = float((p * (1 - p)) ** 2 * risk)
+    if not np.isfinite(list(result.values())).all():
+        raise ValueError("Nonfinite objective comparison")
+    return result

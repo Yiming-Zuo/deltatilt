@@ -217,6 +217,25 @@ class RiskObjective:
         return float(f+self.rho*(alpha[1:129]@alpha[1:129])), gradient
 
 
+def energy_log_weights(log_w, region, base_mass, measure):
+    """Normalize within each training or held-out subset, with one shared intercept."""
+    log_w = np.asarray(log_w, dtype=float)
+    region = np.asarray(region)
+    if measure not in ("q0", "hf_target") or not np.isin(region, (0, 1)).all():
+        raise ValueError("Invalid energy measure or stratum")
+    out = np.empty_like(log_w)
+    for r in (0, 1):
+        mask = region == r
+        if not mask.any():
+            raise ValueError("Missing energy-fit stratum")
+        if measure == "hf_target":
+            z = log_w[mask] - np.max(log_w[mask])
+            out[mask] = z - _logsumexp1d(z) - np.log(2.)
+        else:
+            out[mask] = np.log(base_mass[r]) - np.log(mask.sum())
+    return out
+
+
 class EnergyObjective:
 
     def __init__(self, phi, residual, log_importance, rho):
@@ -339,7 +358,7 @@ class _SearchCheckpoint:
         if self.path is None:
             return
         self.path.mkdir(parents=True, exist_ok=True)
-        meta = json.loads(json.dumps({"algorithm": "projected_gradient_gap_v2_energy_cv", "risk_estimator": risk_estimator, "dictionary": dictionary.to_dict(),
+        meta = json.loads(json.dumps({"algorithm": "regional_energy_cv" if energy_measure == "hf_target" else "projected_gradient_gap_v2_energy_cv", "risk_estimator": risk_estimator, "dictionary": dictionary.to_dict(),
                                     "grid": vars(grid), "variants": variants, "energy_measure": energy_measure,
                                     "data_role": data.role, "bank_role": bank.role}))
         arrays = {prefix+key: np.asarray(getattr(obj, key)) for prefix, obj in (("cal_", data), ("bank_", bank))
@@ -395,17 +414,19 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
         raise ValueError("A_R(0) 必须是 q_pre 下的正区域质量")
     grid = SearchGrid() if grid is None else grid
     if "energy" in variants and energy_measure not in ("q0", "hf_target"):
-        raise ValueError("energy-fitting 需要显式指定 q0 或历史 hf_target")
+        raise ValueError("energy-fitting 需要显式指定 q0 或 hf_target")
     checkpoint = _SearchCheckpoint(checkpoint_path, data, opt_bank, dictionary, base_mass, grid, variants, energy_measure, risk_estimator)
     folds = folds_by_region(data.region, data.sample_ids)
     log_w = data.log_f-data.log_pre+np.log(base_mass[data.region])
-    query_fractions = np.bincount(data.region, minlength=2)/len(data.region)
-    log_energy_weights = log_w-np.log(query_fractions[data.region])
-    if energy_measure == "q0":
-        log_energy_weights = np.log(base_mass[data.region]/query_fractions[data.region])
+    if "energy" in variants:
+        log_energy_weights = energy_log_weights(log_w, data.region, base_mass, energy_measure)
+        fold_weights = [
+            tuple(energy_log_weights(log_w[m], data.region[m], base_mass, energy_measure)
+                  for m in (folds != f, folds == f)) for f in range(4)
+        ]
     blocks = dictionary.blocks(data.y, data.source_u, data.log_pre, data.log_jac, data.region)
     bank_blocks = (dictionary.blocks(opt_bank.y, opt_bank.source_u, opt_bank.log_pre, opt_bank.log_jac, opt_bank.region)
-                   if any(v!="energy" or energy_measure!="q0" for v in variants) else None)
+                   if any(v!="energy" for v in variants) else None)
     empty, bank_empty = np.zeros((len(data.y), 0)), np.zeros((len(opt_bank.y), 0))
     base_scores = []
     for k in grid.quota_numerators:
@@ -428,13 +449,13 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
             cache_key = None
             phi = bp = None
             for item_index, (source, beta, bw, rho, k) in enumerate(grid.items()):
-                if variant=="energy" and energy_measure=="q0" and k!=4:
+                if variant=="energy" and k!=4:
                     continue
                 key = source, beta, bw
                 if key != cache_key:
                     phi = Dictionary.assemble(blocks, source, beta, bw, variant)
                     bp = (Dictionary.assemble(bank_blocks, source, beta, bw, variant)
-                          if variant!="energy" or energy_measure!="q0" else None)
+                          if variant!="energy" else None)
                     cache_key = key
                 fits, scores, reports = [], [], []
                 for f in range(4):
@@ -453,16 +474,16 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
                             alpha, record, score = np.asarray(saved["alpha"]), saved["solver"], saved["score"]
                         else:
                             audit["executed_fits"] += 1
-                            objective = (EnergyObjective(phi[train], (data.log_pre-data.log_f)[train], log_energy_weights[train], rho)
+                            objective = (EnergyObjective(phi[train], (data.log_pre-data.log_f)[train], fold_weights[f][0], rho)
                                          if variant == "energy" else RiskObjective(phi[train], data.region[train], log_w[train], bp, opt_bank.region, k/8, rho))
                             alpha, record = fit_newton(objective, phi.shape[1])
                             if record["status"] != "converged":
                                 raise ValueError(f"solver_{record['status']}: duality gap={record['duality_gap']}")
-                            if variant=="energy" and energy_measure=="q0":
+                            if variant=="energy":
                                 residual = data.log_pre-data.log_f-phi@alpha
-                                wt = np.exp(log_energy_weights)
-                                intercept = np.average(residual[train], weights=wt[train])
-                                score = float(np.average((residual[test]-intercept)**2,weights=wt[test]))
+                                train_w, test_w = map(np.exp, fold_weights[f])
+                                intercept = np.average(residual[train], weights=train_w)
+                                score = float(np.average((residual[test]-intercept)**2, weights=test_w))
                             else:
                                 score = stratified_empirical_risk(phi[test], data.region[test], log_w[test], bp, opt_bank.region, alpha, k, estimator=risk_estimator)
                         if not np.isfinite(score):
@@ -497,7 +518,7 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
             (score, source, beta, bw, rho, k), fits, reports = best
             phi = Dictionary.assemble(blocks, source, beta, bw, variant)
             bp = (Dictionary.assemble(bank_blocks, source, beta, bw, variant)
-                  if variant!="energy" or energy_measure!="q0" else None)
+                  if variant!="energy" else None)
             audit["attempted_fits"] += 1
             checkpoint_key = f"{variant}/{source}/{beta}/{bw}/{rho}/{k}/refit"
             saved = checkpoint.get(checkpoint_key)

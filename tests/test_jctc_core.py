@@ -74,9 +74,15 @@ def test_spectral_forecast_and_pairing():
     assert out["steps"]["96-matched"]["C12"] == pytest.approx(out["steps"]["96-cross"]["C1"])
     s = x[:16]
     pairs = list(br.pairings(s, s))
-    assert len(pairs) == 36
+    assert len(pairs) == 40
     np.testing.assert_allclose(pairs[16][-1], s[0] - s[8])
     np.testing.assert_allclose(pairs[-1][2], s[-4:].mean(0))
+    for i in range(4):
+        assert pairs[32+i][:2] == ("average", i)
+        np.testing.assert_allclose(pairs[32+i][-1], 0)
+        assert pairs[36+i][:2] == ("cross_average", i)
+        j = (i+2) % 4
+        np.testing.assert_allclose(pairs[36+i][-1], s[i*4:i*4+4].mean(0)-s[j*4:j*4+4].mean(0))
     assert br.pairing_shift(s, s, np.zeros(5), np.array([0, 0, 1, 1, 1]))["0.5"].shape == (16, 15)
 
 
@@ -329,10 +335,10 @@ def test_bridge_score_all_units(tmp_path):
     steps = {
         f"{width}-{mode}": {"C1": 0.4, "C12": 0.3}
         for width in (32, 96)
-        for mode in ("matched", "average", "cross")
+        for mode in ("matched", "average", "cross", "cross_average")
     }
     result = score(folder, {"steps": steps, "sample_ids": [1, 2]})
-    assert len(result["96"]["scores"]) == len(result["32"]["scores"]) == 36
+    assert len(result["96"]["scores"]) == len(result["32"]["scores"]) == 40
     assert result["96"]["shifts"]["0.5"].size == 240
     angular = result["angular"]
     assert angular["width"] + angular["order"] == pytest.approx(angular["J"][0] - angular["J"][3])
@@ -412,8 +418,8 @@ def test_summary_pools_risks_before_dividing(tmp_path):
     }
     units = [
         dict(mode=k, raw=dict(C1={"J": 2}, C12={"J": 1}, baseline={"J": 4}))
-        for k in ("matched", "cross", "average")
-        for i in range(4 if k == "average" else 16)
+        for k in ("matched", "cross", "average", "cross_average")
+        for i in range(4 if k in ("average", "cross_average") else 16)
     ]
     for m in range(1, 5):
         for i in range(5):
@@ -425,12 +431,16 @@ def test_summary_pools_risks_before_dividing(tmp_path):
                 folder / "validate.json",
                 dict(t0=[4 * m, 1, 2, 3, 4], t1=[2], signed=[1, 2], joint=dict(joint=1, off=3)),
             )
-            atomic_json(folder / "t2.json", dict(baseline=m, same_family=1, cross_family=2, mv=0.5))
+            atomic_json(folder / "t2.json", dict(baseline=m, same_family=1, cross_family=2, mv=0.5,
+                objectives=dict(ss=m,energy_target=1.,risk_half=.5)))
             atomic_json(folder / "score.json", {"32": {"scores": units}, "96": {"scores": units}})
     summary = panel_summary(tmp_path)
     assert summary["t0"]["off24"]["validation_ratio"] == pytest.approx(0.1)
     assert summary["t2"]["ratios"]["mv"] == pytest.approx(0.2)
     assert summary["pairings"]["4-96-cross"]["better"] == 64
+    assert summary["pairings"]["4-96-cross_average"]["better"] == 16
+    assert summary["objective_risk_ratios"]["panel"]["energy_target"] == pytest.approx(.4)
+    assert summary["objective_risk_ratios"]["F4"]["risk_half"] == pytest.approx(.125)
 
 
 def test_shared_error_sweep_uses_fixed_design():
@@ -460,3 +470,43 @@ def test_shared_error_sweep_uses_fixed_design():
     assert rows[0]["proxy_kl"] == pytest.approx(0)
     assert rows[0]["aligned"] == rows[0]["orthogonal"]
     assert rows[-1]["proxy_kl"] > 0
+
+
+def test_cross_average_uses_zero_covariance():
+    # Choose the mean Gram so subtracting the known replica noise recovers the exact spectrum.
+    x = np.random.default_rng(7).normal(size=(256, 6))
+    q = np.linalg.qr(x - x.mean(0))[0].T * 16
+    gram = error_gram([hm.COUNTS[1, c] for c in hm.WIDTHS], .9, 1.1)
+    amplitude = np.arange(1, 6) * .02
+    seeds = np.arange(12.) - 5.5
+    seeds /= seeds.std(ddof=1)
+    mean = np.linalg.cholesky(gram + np.outer(amplitude, amplitude)/12) @ q[:5]
+    fit = mean + seeds[:, None, None] * amplitude[None, :, None] * q[5]
+    region = np.repeat([0, 1], 256)
+    result = br.forecast(np.zeros((4, 512)), np.tile(fit, 2), region, np.zeros(512))
+    assert result["status"] == "ok"
+    for width in (32, 96):
+        a = result["steps"][f"{width}-average"]
+        x = result["steps"][f"{width}-cross_average"]
+        assert a["C"] > 0 and x["C"] == 0
+        assert x["B"] == pytest.approx(a["B"] + a["C"]/4)
+        assert x["H"] == pytest.approx(a["H"] + a["C"]/2)
+        assert x["C12"] == pytest.approx(-x["B"]/x["H"])
+
+
+def test_objective_diagnostic_uses_reference_denominator_and_independent_masses():
+    from deltatilt.physical.ablations import DIAGNOSTIC_ENERGY, REFERENCE_ENERGY
+    d = sample(65536)
+    d.log_f[:] = np.tile([0., 0., np.log(3.), np.log(3.)], 16384)
+    candidates = {k: Candidate("base", np.zeros(0)).to_dict() for k in DIAGNOSTIC_ENERGY}
+    certs = {k: dict(point_gate=True,estimates=[.4,.4]) for k in ("base", *DIAGNOSTIC_ENERGY)}
+    group = dict(group=2, diagnostics=dict(candidates=candidates, constants={"certificates":certs}))
+    ref = dict(n_hf=2048,local_ok=True,state_names=["g2/ss"]+["g2/diagnostic/"+k for k in REFERENCE_ENERGY],
+               reference_result=dict(p=.5,state_risks=[{"point":v} for v in (.2,.3,.4,.5)]))
+    out = fc.objective_risks(group, ref, None, d)
+    assert out["ss"] == .2 and out["risk_half"] == .5
+    assert out["energy_target"] == pytest.approx(.0625)
+    certs["energy_target"]["estimates"] = [.8,.8]
+    out = fc.objective_risks(group, ref, None, d)
+    assert out["energy_target"] == pytest.approx(.375)
+    assert out["energy_target_full"] == pytest.approx(.0625)

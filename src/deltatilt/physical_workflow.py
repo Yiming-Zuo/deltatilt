@@ -365,26 +365,29 @@ class PhysicalWorkflow:
 
         def validate():
             if self.use_delta:
-                from .physical.paired_delta import validation as paired_validate
+                from .physical.paired_delta import deployment_decision, validation as paired_validate
                 with np.load(val_constants["bank_file"],allow_pickle=False) as bank:
                     names=bank["names"].tolist()
-                    if "base" not in names:
-                        raise ValueError("The shared base normalizer is unavailable")
-                    def assess(requested):
+                    missing = [n for n in ("base", "ss", "mv") if n not in names
+                               or not val_constants["certificates"].get(n, {}).get("point_gate")]
+                    if missing:
+                        return {"status": "unresolved", "reason": "missing_state", "missing": missing}
+                    def assess(requested, evaluate):
                         tic=time.perf_counter()
                         t=np.stack([candidates[n].features(dictionary,validation)@candidates[n].alpha for n in requested])
-                        ans=paired_validate(validation.region,validation.log_f-validation.log_pre,t,
+                        ans=evaluate(validation.region,validation.log_f-validation.log_pre,t,
                             [candidates[n].k/8 for n in requested],bank["region"],bank["tilts"][[names.index(n) for n in requested]],
                             requested,bank_pair_ids=bank["pair_ids"],
                             estimator=self.settings.get("risk_estimator", "squared_diff"))
                         return ans,time.perf_counter()-tic
-                    ss_names=[n for n in ("base","ss") if n in names]
-                    result,ss_time=assess(ss_names)
-                    if "mv" in names:
-                        result,mv_time=assess([*ss_names,"mv"])
-                    else:
-                        mv_time=ss_time
-                    result["unavailable_fits"]=[n for n in ("ss","mv") if n not in names]
+                    try:
+                        _, ss_time = assess(["base", "ss"], paired_validate)
+                        result, mv_time = assess(["base", "ss", "mv"], deployment_decision)
+                    except (ValueError, FloatingPointError, OverflowError) as exc:
+                        return {"status": "unresolved", "reason": "bound_unavailable", "detail": str(exc)}
+                    if result["status"] == "unresolved":
+                        return result
+                    result["unavailable_fits"] = []
                     if self.settings.get("use_validation_interval_backup",False):
                         from .physical.paired_delta import validation_interval_backup
                         base_cert=val_constants["certificates"]["base"]
@@ -414,6 +417,9 @@ class PhysicalWorkflow:
                 result["formal_precision_status"] = "constant_precision_unresolved"
             return result
         decision = self._stage(f"g{group}-adoption", validate, (f"g{group}-validation-queries", f"g{group}-validation-constants"))
+        if self.use_delta and decision.get("status") == "unresolved":
+            return {"group": group, "status": "unresolved", "adoption": decision,
+                    "production": [], "failure_retained": True}
         used_candidates = {name: candidates[name] for name in ("base", "ss", "mv")
                            if name in {decision["baseline"], decision["multiview"]}}
         production_constants = self._stage(f"g{group}-production-constants", lambda: banks.evaluate(used_candidates, "production_bank",
@@ -675,6 +681,8 @@ class PhysicalWorkflow:
             diagnostic = group.get("diagnostics")
             if diagnostic:
                 for name, specification in diagnostic["candidates"].items():
+                    if diagnostic.get("metadata", {}).get(name, {}).get("evaluation") == "diagnostic":
+                        continue
                     candidate = Candidate.from_dict(specification)
                     if candidate.status != "ok" or name not in diagnostic["constants"].get("certificates", {}):
                         diagnostics.append({"id": f"g{group['group']}/diagnostic/{name}", "candidate": candidate,

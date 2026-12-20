@@ -110,6 +110,9 @@ def validation(
         or bank_tilts.shape != (len(names), len(bank_region))
         or log_w.shape != (len(region),)
         or quotas.shape != (len(names),)
+        or not np.isfinite(quotas).all()
+        or not np.isfinite(tilts).all()
+        or not np.isfinite(bank_tilts).all()
         or np.any((quotas <= 0) | (quotas >= 1))
         or not np.isin(region, (0, 1)).all()
         or not np.isfinite(log_w).all()
@@ -167,6 +170,24 @@ def validation(
     decision = adoption_decision(names, estimates, cov, tail, critical=critical)
     decision["estimator"] = estimator
     return decision
+
+
+def deployment_decision(region, log_w, tilts, quotas, bank_region, bank_tilts, names, **kwargs):
+    """Algorithm 1 requires both comparisons, unlike a single comparator screen."""
+    missing = sorted({"base", "ss", "mv"} - set(names))
+    if missing:
+        return {"status": "unresolved", "reason": "missing_state", "missing": missing}
+    try:
+        result = validation(region, log_w, tilts, quotas, bank_region, bank_tilts, names, **kwargs)
+    except (ValueError, FloatingPointError, OverflowError) as exc:
+        return {"status": "unresolved", "reason": "bound_unavailable", "detail": str(exc)}
+    for key in ("ss_vs_base", "mv_vs_selected"):
+        contrast = result["comparisons"][key]
+        if not np.isfinite([contrast["point"], contrast["se"]]).all() or (
+            contrast["eligible"] and not np.isfinite(contrast["upper"])
+        ):
+            return {"status": "unresolved", "reason": "bound_unavailable", "comparison": key}
+    return dict(result, status="ok")
 
 
 def adoption_decision(names, estimates, covariance, tail, *, critical=1.645):
