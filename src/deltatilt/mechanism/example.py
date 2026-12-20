@@ -1,7 +1,7 @@
 from __future__ import annotations
 import numpy as np
 from scipy.fft import idct
-from .moments import observations,endpoints,hf_calibration_uncentered,test_moments
+from .moments import observations,endpoints,dft_calibration_uncentered,test_moments
 from .spectral import fit_spectral,point_moments
 from .joint import FitJointModel,TestJointModel,PARAMETERS,WIDTHS
 from .intervals import Interval as I,SearchBudget
@@ -23,7 +23,7 @@ def finite_model_fixture(system='aspirin',seed=17,pool_size=544):
     E=float(np.sum((mu[4]-f)**2));p=float((mu[4]-f)@mu[4]);K0=scale/(lam.sum()*(edges[1]-edges[0]))
     L=np.zeros((5,6));amp=np.sqrt(3*E/kappa)
     L[:,0]=amp*np.sqrt(1-1/np.array(WIDTHS));L[np.arange(5),np.arange(5)+1]=amp/np.sqrt(WIDTHS)
-    g=.005*(mu[4]-f);g[signal]=.05*np.sqrt(.99*E);hf=f-g
+    g=.005*(mu[4]-f);g[signal]=.05*np.sqrt(.99*E);dft=f-g
     def draw(count):
         z=rng.normal(size=(count,6,noise));z/=np.linalg.norm(z,axis=-1)[...,None]
         z*=np.sqrt(rng.uniform(.96,1.04,(count,6)))[...,None]
@@ -35,7 +35,7 @@ def finite_model_fixture(system='aspirin',seed=17,pool_size=544):
         coeff=np.zeros((*result.shape[:-1],pool_size));coeff[...,1:dimension+1]=result
         return idct(coeff,type=2,norm='ortho',axis=-1)*np.sqrt(pool_size)
     fit,reference,test=functions(fit_eta),functions(ref_eta)[:,4:5],functions(test_eta)
-    coeff=np.zeros(pool_size);coeff[1:dimension+1]=hf
+    coeff=np.zeros(pool_size);coeff[1:dimension+1]=dft
     labels=idct(coeff,type=2,norm='ortho')*np.sqrt(pool_size)
     reference_noise=np.einsum('l,rld->rd',L[4],ref_eta).mean(0);tau=float(reference_noise@reference_noise)
     qdirection=reference_noise/np.sqrt(tau);mean_eta=fit_eta.mean(0)
@@ -54,7 +54,7 @@ def finite_model_fixture(system='aspirin',seed=17,pool_size=544):
     innovations=test_eta[:,innovation_indices];avg=innovations.mean(0);deviations=innovations-avg
     pt=avg@avg.T;st=np.einsum('rkd,rld->kl',deviations,deviations)/31
     coordinates=innovations@qdirection;av=coordinates.mean(0);tt=(coordinates-av).T@(coordinates-av)/31
-    hnoise=hf[signal:];th=float(hnoise@qdirection);remaining=hnoise-th*qdirection;bh=float(np.linalg.norm(remaining))
+    hnoise=dft[signal:];th=float(hnoise@qdirection);remaining=hnoise-th*qdirection;bh=float(np.linalg.norm(remaining))
     second=remaining/bh if bh>0 else np.zeros_like(remaining)
     known_test={'gamma':1.,'E':E,'rho':float(np.sqrt(tau)),'th':th,'bh':bh}
     for prefix,matrix in (('P',pt),('S',st),('T',tt)):
@@ -62,7 +62,7 @@ def finite_model_fixture(system='aspirin',seed=17,pool_size=544):
             for j in range(i,len(innovation_indices)):known_test[f'{prefix}_{i}_{j}']=float(matrix[i,j])
     for i in range(len(innovation_indices)):
         known_test[f'q1_{i}']=float(avg[i]@qdirection);known_test[f'q2_{i}']=float(avg[i]@second)
-    for j,i in enumerate(indices):known_test[f'a_{j}']=float(mu[i]@hf)
+    for j,i in enumerate(indices):known_test[f'a_{j}']=float(mu[i]@dft)
     return {'fit':fit,'reference':reference,'test':test,'labels':labels,'positions':positions,
             'parameters':params,'training_variance':scale,'known_witness':witness,'known_energy':E,
             'seed':seed,'kind':'controlled_known_spectrum','system':system,
@@ -84,11 +84,11 @@ def run_controlled_example(output_dir,seed=17):
         pairs={}
         for weak in (96,32):
             w=WIDTHS.index(weak);moment=point_moments(fit,fixture['parameters'],obs.pair(4,w),4,w)
-            c=fixture['positions'];calibrated=hf_calibration_uncentered(fixture['fit'],obs,c,fixture['labels'][c],4,w)
+            c=fixture['positions'];calibrated=dft_calibration_uncentered(fixture['fit'],obs,c,fixture['labels'][c],4,w)
             independent=test_moments(test,fixture['labels'],4,w)
             for r in (1,4):
                 pred=endpoints(moment,r);cal=endpoints(calibrated,r)
-                pairs[f'{weak}_r{r}']={'zero_hf_point':pred,'hf_calibrated_point':cal,
+                pairs[f'{weak}_r{r}']={'zero_dft_point':pred,'dft_calibrated_point':cal,
                     'independent_frozen_risk':endpoints(independent,r,pred['weight'])}
 
         pivot=pivot_demo
@@ -106,22 +106,22 @@ def run_controlled_example(output_dir,seed=17):
         incompatible=solve_joint(invalid_model,SearchBudget(max_boxes=8,max_seconds=5),identity={'kind':'equal_width_nonzero_noise_negative_control'})
         checks[-1]['full_unknown_domain_incompatible_control']=incompatible['status']=='model_incompatible'
         checks[-1]['known_parameter_search_complete']=exact['status']=='complete'
-        c=fixture['positions'];shift=fixture['fit'][:,4].mean();hf_values=fixture['labels']-shift
+        c=fixture['positions'];shift=fixture['fit'][:,4].mean();dft_values=fixture['labels']-shift
         weak=(96,32,64) if system=='3bpa' else (96,32)
         calibrated_model=FitJointModel(obs,fixture['parameters'],WIDTHS,system,pivot,
-            weak_widths=weak,calibration={'positions':c,'labels':hf_values[c]},design_dimension=7)
-        known_hf=dict(fixture['known_witness'])
-        for i in range(len(hf_values)):
-            if i not in set(c):known_hf[f'h_{i}']=float(hf_values[i])
-        for i,value in enumerate(fixture['known_cg']):known_hf[f'cg_{i}']=float(value)
-        hf_point={k:I(known_hf[k],known_hf[k]) for k in calibrated_model.domain}
-        hf_certificate=calibrated_model.evaluate(hf_point)
-        exact_hf=branch_and_bound(hf_point,calibrated_model.evaluate,{'32_r4.fraction_train':.0005},
-            SearchBudget(max_boxes=4),witnesses=[{k:v.mid for k,v in hf_point.items()}])
-        checks[-1]['hf_known_parameter_feasible_certificate']=hf_certificate.feasible
-        checks[-1]['hf_known_parameter_search_complete']=exact_hf['status']=='complete'
-        hf_resource=solve_joint(calibrated_model,SearchBudget(max_boxes=0,max_seconds=5),
-            checkpoint=out/f'{system}-hf-full-enclosure.json',identity={'kind':'controlled_hf','seed':fixture['seed']})
+            weak_widths=weak,calibration={'positions':c,'labels':dft_values[c]},design_dimension=7)
+        known_dft=dict(fixture['known_witness'])
+        for i in range(len(dft_values)):
+            if i not in set(c):known_dft[f'h_{i}']=float(dft_values[i])
+        for i,value in enumerate(fixture['known_cg']):known_dft[f'cg_{i}']=float(value)
+        dft_point={k:I(known_dft[k],known_dft[k]) for k in calibrated_model.domain}
+        dft_certificate=calibrated_model.evaluate(dft_point)
+        exact_dft=branch_and_bound(dft_point,calibrated_model.evaluate,{'32_r4.fraction_train':.0005},
+            SearchBudget(max_boxes=4),witnesses=[{k:v.mid for k,v in dft_point.items()}])
+        checks[-1]['dft_known_parameter_feasible_certificate']=dft_certificate.feasible
+        checks[-1]['dft_known_parameter_search_complete']=exact_dft['status']=='complete'
+        dft_resource=solve_joint(calibrated_model,SearchBudget(max_boxes=0,max_seconds=5),
+            checkpoint=out/f'{system}-dft-full-enclosure.json',identity={'kind':'controlled_dft','seed':fixture['seed']})
         idx=fixture['test_width_indices']
         actual_test=observations(fixture['test'][:,idx],fixture['reference'],fixture['training_variance'])
         test_model=TestJointModel(actual_test,fixture['labels'],fixture['parameters'][idx],fixture['test_widths'],system,registered_test_pivot())
@@ -132,12 +132,12 @@ def run_controlled_example(output_dir,seed=17):
         checks[-1]['test_known_parameter_search_complete']=exact_test['status']=='complete'
         rows[system]={'spectral_fit':fit,'pairs':pairs,'bounded_search':resource,'known_parameter_certification':exact,
                       'independent_test_known_parameter_certification':exact_test,'full_domain_negative_control':incompatible,
-                      'hf_known_parameter_certification':exact_hf,'hf_full_domain_search':hf_resource}
+                      'dft_known_parameter_certification':exact_dft,'dft_full_domain_search':dft_resource}
     result={'status':'complete' if all(x['known_parameter_not_excluded'] for x in checks) else 'failed',
             'kind':'controlled_engineering_fixture','checks':checks,'systems':rows,'demonstration_pivot':pivot_demo,
             'molecular_evidence':False,'formal_confidence_confirmed':False}
     result['path']=str((out/'mechanism_example.json').resolve())
-    result['errors']=[x for x in checks if not x['known_parameter_not_excluded'] or not x['known_parameter_search_complete'] or not x['test_known_parameter_search_complete'] or not x['full_unknown_domain_incompatible_control'] or not x['hf_known_parameter_search_complete'] or not x['hf_known_parameter_feasible_certificate']]
+    result['errors']=[x for x in checks if not x['known_parameter_not_excluded'] or not x['known_parameter_search_complete'] or not x['test_known_parameter_search_complete'] or not x['full_unknown_domain_incompatible_control'] or not x['dft_known_parameter_search_complete'] or not x['dft_known_parameter_feasible_certificate']]
     result['status']='complete' if not result['errors'] else 'failed'
     write_result(out/'mechanism_example.json',result)
     return result

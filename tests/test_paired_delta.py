@@ -7,17 +7,17 @@ from deltatilt.physical.paired_delta import adoption_decision, nested_reference
 
 
 def test_nested_adoption_uses_selected_baseline_at_fixed_critical():
-    names = ["base", "ss", "mv"]
+    names = ["base", "ss", "delta"]
     tail = {str(r): {k: {"pass": True} for k in ["w", *names]} for r in (0, 1)}
     covariance = np.eye(3) * 0.0025
     first = adoption_decision(names, [1.0, 0.82, 0.80], covariance, tail)
     assert first["critical"] == 1.645
-    assert (first["baseline"], first["multiview"]) == ("ss", "ss")
+    assert (first["baseline"], first["delta"]) == ("ss", "ss")
     second = adoption_decision(names, [1.0, 1.05, 0.70], covariance, tail)
-    assert (second["baseline"], second["multiview"]) == ("base", "mv")
-    tail["0"]["mv"]["pass"] = False
+    assert (second["baseline"], second["delta"]) == ("base", "delta")
+    tail["0"]["delta"]["pass"] = False
     assert (
-        adoption_decision(names, [1.0, 1.05, 0.70], covariance, tail)["multiview"]
+        adoption_decision(names, [1.0, 1.05, 0.70], covariance, tail)["delta"]
         == "base"
     )
 
@@ -64,7 +64,7 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch, mi
         reference_control="pilot_four_source",
         bank_prefixes=[1024],
         reference_normalizer_points=256,
-        reference_hf_prefixes=[64, 128],
+        reference_dft_prefixes=[64, 128],
         reference_decision="joint_projected_full",
         risk_estimator="second_moment",
         extended_trajectories=True,
@@ -73,7 +73,6 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch, mi
     cfg["physical"].pop("newton_steps", None)
     cfg["physical"].pop("backtracking_trials", None)
     cfg["physical"].update(solver_max_steps=1200, solver_gap_tolerance=1e-6)
-    # Keep the normal entry, bank, independent validation, production and reference. Only the test grid is tiny.
     grid = SearchGrid(
         sources=(0,),
         beta_indices=(1,),
@@ -96,7 +95,7 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch, mi
         d,
         flow,
         system.source_adapters,
-        system.hf,
+        system.dft,
         None,
     )
     if missing_state:
@@ -121,16 +120,16 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch, mi
 
     original_look = ReferenceMoments.look
 
-    def early_pass(self, hf, **kwargs):
-        stats = original_look(self, hf, **kwargs)
-        stats["reference_precision_ok"] = len(hf) == 32
+    def early_pass(self, dft, **kwargs):
+        stats = original_look(self, dft, **kwargs)
+        stats["reference_precision_ok"] = len(dft) == 32
         return stats
 
     monkeypatch.setattr(ReferenceMoments, "look", early_pass)
     result = run.run()
     ref = result["reference"]
     assert [row["local_pass"] for row in ref["look_history"]] == [True, False]
-    assert ref["n_hf"] == 128 and ref["status"] == "undecided"
+    assert ref["n_dft"] == 128 and ref["status"] == "undecided"
     group = result["groups"][0]
     assert "decision" in group, group
     assert group["decision"]["critical"] == 1.645
@@ -152,14 +151,14 @@ def test_physical_entry_uses_delta_banks_and_reference(tmp_path, monkeypatch, mi
 
 def test_missing_candidate_keeps_the_available_comparison():
     tails = {
-        str(r): {n: {"pass": True} for n in ("w", "base", "mv", "ss")} for r in (0, 1)
+        str(r): {n: {"pass": True} for n in ("w", "base", "delta", "ss")} for r in (0, 1)
     }
-    valid_mv = adoption_decision(["base", "mv"], [1.0, 0.45], np.eye(2) * 1e-4, tails)
-    assert (valid_mv["baseline"], valid_mv["multiview"]) == ("base", "mv")
+    valid_delta = adoption_decision(["base", "delta"], [1.0, 0.45], np.eye(2) * 1e-4, tails)
+    assert (valid_delta["baseline"], valid_delta["delta"]) == ("base", "delta")
     valid_ss = adoption_decision(["base", "ss"], [1.0, 0.45], np.eye(2) * 1e-4, tails)
-    assert (valid_ss["baseline"], valid_ss["multiview"]) == ("ss", "ss")
+    assert (valid_ss["baseline"], valid_ss["delta"]) == ("ss", "ss")
     with pytest.raises(ValueError, match="Invalid adoption statistics"):
-        adoption_decision(["base", "mv"], [1.0, 0.45], np.full((2, 2), np.nan), tails)
+        adoption_decision(["base", "delta"], [1.0, 0.45], np.full((2, 2), np.nan), tails)
 
 
 def test_panel_label_ratio_counts_one_selection_per_paired_group():
@@ -193,16 +192,16 @@ def test_panel_label_ratio_counts_one_selection_per_paired_group():
         }
         ref = {
             "protocol": "paired_delta_v2",
-            "n_hf": 512,
+            "n_dft": 512,
             "reference_result": detail,
-            "state_names": [f"g{g}/{arm}" for g in range(G) for arm in ("ss", "mv")],
+            "state_names": [f"g{g}/{arm}" for g in range(G) for arm in ("ss", "delta")],
         }
         groups = []
         for g in range(G):
             batches = []
             for b in range(4):
                 methods = {}
-                for arm, err, n in (("ss", 0.012, 1024), ("mv", 0.009, 512)):
+                for arm, err, n in (("ss", 0.012, 1024), ("delta", 0.009, 512)):
                     p = 0.5 + err * (-1) ** b
                     obs = {
                         "status": "complete",
@@ -234,10 +233,10 @@ def test_panel_label_ratio_counts_one_selection_per_paired_group():
     certified = delta_panel(result, config)
     assert certified["status"] == "pass" and certified["reference_projection"]["pass"]
     config["physical"].update(reference_decision="joint_projected_full",
-                              reference_hf_prefixes=[512, 1024, 1536, 2048])
+                              reference_dft_prefixes=[512, 1024, 1536, 2048])
     assert delta_panel(result, config)["status"] == "undecided"
     for item in result.values():
-        item["reference"]["n_hf"] = 2048
+        item["reference"]["n_dft"] = 2048
     assert delta_panel(result, config)["status"] == "undecided"
     result["F2"]["reference"]["reference_result"]["reference_precision_ok"] = True
     assert delta_panel(result, config)["status"] == "pass"
@@ -269,7 +268,6 @@ def test_known_conditional_density_controls_have_unit_mean_and_propagate_masses(
         known_density_controls=True,
     )
     u, j = ref._unit_values(t)
-    # Exact probability mass of each test atom under its conditional reference mixture.
     denom = 0.75 / mass[0].sum() + np.mean(
         0.25
         * np.exp(-t[:, :, 1:])
@@ -291,7 +289,6 @@ def test_known_conditional_density_controls_have_unit_mean_and_propagate_masses(
     np.testing.assert_allclose(
         (v[1] - v[0]) / (2 * dx), j[:8, :, :, key], atol=2e-9, rtol=1e-8
     )
-    # Identical point weights need no external target labels for the unit-density identity.
     assert all(np.isfinite(x).all() for x in ref.unit_beta)
 
 
@@ -341,7 +338,7 @@ def test_joint_reference_projection_preserves_shared_state_and_all_precision_req
     data = [ref(1e-9) for _ in range(m)]
     out = projected_panel(data, x, x, y, hw, budgets)
     assert out["pass"] and out["signed_contrast_upper"][
-        "risk_mv_minus_0.8ss"
+        "risk_delta_minus_0.8ss"
     ] == pytest.approx(-0.014)
     assert out["reference_alpha"] + out["outer_alpha"] == pytest.approx(0.025 / 3)
     hw[1, 0] = 0.151
@@ -407,7 +404,7 @@ def test_squared_diff_validation_se_matches_point_mass_perturbation():
     n_val = 48
     region = np.repeat([0, 1], n_val // 2)
     log_w = rng.normal(0.0, 0.25, size=n_val)
-    names = ["base", "ss", "mv"]
+    names = ["base", "ss", "delta"]
     tilts = np.vstack(
         [
             np.zeros(n_val),
@@ -417,7 +414,6 @@ def test_squared_diff_validation_se_matches_point_mass_perturbation():
     )
     quotas = np.array([0.5, 0.375, 0.625])
 
-    # Include antithetic bank pairs and invalid proposals (-1) to test bank gradient propagation.
     n_pairs = 40
     bank_pair_ids = np.repeat(np.arange(n_pairs), 2)
     bank_region = rng.choice([-1, 0, 1], size=2 * n_pairs, p=[0.1, 0.45, 0.45])
@@ -507,12 +503,12 @@ def test_squared_diff_validation_se_matches_point_mass_perturbation():
             expected_se_ss, abs=1e-8
         )
         base_idx = names.index(out["baseline"])
-        d_mv = np.zeros(len(names))
-        d_mv[2] = 1.0
-        d_mv[base_idx] = -0.95
-        expected_se_mv = float(np.sqrt(max(0.0, float(d_mv @ cov_num @ d_mv))))
-        assert out["comparisons"]["mv_vs_selected"]["se"] == pytest.approx(
-            expected_se_mv, abs=1e-8
+        d_delta = np.zeros(len(names))
+        d_delta[2] = 1.0
+        d_delta[base_idx] = -0.95
+        expected_se_delta = float(np.sqrt(max(0.0, float(d_delta @ cov_num @ d_delta))))
+        assert out["comparisons"]["delta_vs_selected"]["se"] == pytest.approx(
+            expected_se_delta, abs=1e-8
         )
 
 
@@ -524,7 +520,6 @@ def test_squared_diff_estimator_is_nonnegative_and_cancels_bank_noise_at_zero_mi
     n_val = 64
     region = np.repeat([0, 1], n_val // 2)
     t_exact = rng.uniform(-0.3, 0.3, size=n_val)
-    # Choose log_w = -t_exact so w_i == s_i identically in both strata when z matches.
     bank_region = np.repeat([0, 1], 32)
     bank_t = np.concatenate(
         [
@@ -532,7 +527,6 @@ def test_squared_diff_estimator_is_nonnegative_and_cancels_bank_noise_at_zero_mi
             np.repeat(t_exact[32:], 1),
         ]
     )
-    # Exact match: w == s_exact, so squared-difference risk is identically 0 and bank gradient (m - s_mean) == 0.
     out_sq = validation(
         region,
         -t_exact,
@@ -540,7 +534,7 @@ def test_squared_diff_estimator_is_nonnegative_and_cancels_bank_noise_at_zero_mi
         np.array([0.5, 0.5, 0.5]),
         bank_region,
         np.vstack([np.zeros(64), bank_t, bank_t]),
-        ["base", "ss", "mv"],
+        ["base", "ss", "delta"],
         estimator="squared_diff",
     )
     out_sm = validation(
@@ -550,14 +544,13 @@ def test_squared_diff_estimator_is_nonnegative_and_cancels_bank_noise_at_zero_mi
         np.array([0.5, 0.5, 0.5]),
         bank_region,
         np.vstack([np.zeros(64), bank_t, bank_t]),
-        ["base", "ss", "mv"],
+        ["base", "ss", "delta"],
         estimator="second_moment",
     )
-    assert out_sq["comparisons"]["mv_vs_ss"]["point"] == pytest.approx(0.0, abs=1e-14)
-    assert out_sq["comparisons"]["mv_vs_ss"]["se"] == pytest.approx(0.0, abs=1e-14)
+    assert out_sq["comparisons"]["delta_vs_ss"]["point"] == pytest.approx(0.0, abs=1e-14)
+    assert out_sq["comparisons"]["delta_vs_ss"]["se"] == pytest.approx(0.0, abs=1e-14)
     assert out_sq["comparisons"]["ss_vs_base"]["se"] < out_sm["comparisons"]["ss_vs_base"]["se"]
 
-    # Calibration CV risk: squared_diff stays nonnegative even when second_moment is negative.
     phi = np.array([[-0.5], [-0.5], [-0.5], [-0.5]])
     reg = np.array([0, 0, 1, 1])
     log_w = np.array([0.0, 0.0, 0.0, 0.0])
@@ -602,13 +595,13 @@ def test_deployment_distinguishes_missing_bounds_from_screen_failures():
     from deltatilt.physical.paired_delta import deployment_decision
     r = np.arange(32) % 2
     t = np.zeros((3,len(r)))
-    names = ["base","ss","mv"]
+    names = ["base","ss","delta"]
     def decide(n=3):
         return deployment_decision(r,np.linspace(-.2,.2,len(r)),t[:n],[.5]*n,r,t[:n],names[:n])
     assert decide(2)["status"] == "unresolved"
     result = decide()
     assert result["status"] == "ok"
-    assert result["baseline"] == result["multiview"] == "base"
+    assert result["baseline"] == result["delta"] == "base"
     assert not result["comparisons"]["ss_vs_base"]["eligible"]
     t[2,0] = np.nan
     assert decide()["reason"] == "bound_unavailable"

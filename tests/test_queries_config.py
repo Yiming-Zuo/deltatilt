@@ -13,19 +13,19 @@ from deltatilt.runtime import CostLedger
 def test_geometry_cache_preserves_outputs_and_charges_each_request(tmp_path):
     system = AnalyticSystem()
     ledger = CostLedger(tmp_path / "events.sqlite")
-    queries = QueryRunner(system.domain, system.source_adapters, system.hf,
+    queries = QueryRunner(system.domain, system.source_adapters, system.dft,
                           system.source_adapters[3], tmp_path / "queries", ledger, rt=system.rt)
     y = np.tile(system.domain.reference_y, (3, 1))
     y[:, -1] = [-1, 0.2, 2]
     first = queries.source_query(y, role="ss", required=(0, 1, 2, 3))
     assert queries.last_source_request["executed_source_seconds"] > 0
-    second = queries.source_query(y, role="mv", required=(0, 1, 2))
+    second = queries.source_query(y, role="delta", required=(0, 1, 2))
     assert queries.last_source_request["executed_source_seconds"] == 0
     assert queries.last_source_request["requested_source_seconds"] > 0
     for key, value in second.items():
         np.testing.assert_array_equal(first[key], value)
-    values, log_f, report = queries.hf_values(y, role="calibration", establish_anchor=True)
-    cached, cached_f, reused = queries.hf_values(y, role="production")
+    values, log_f, report = queries.dft_values(y, role="calibration", establish_anchor=True)
+    cached, cached_f, reused = queries.dft_values(y, role="production")
     np.testing.assert_array_equal(values, cached)
     np.testing.assert_array_equal(log_f, cached_f)
     assert report["executed_calls"] == 3 and reused["executed_calls"] == 0
@@ -38,9 +38,9 @@ def test_missing_formal_assets_are_explicit_and_config_preserves_paper():
     validate_physical_config(config)
     result = preflight(config)
     assert result["status"] in {"inputs_missing", "ready"}
-    assert config["physical"]["reference_hf"] == 512
-    assert config["hf"]["backend"] == "gpu4pyscf"
-    assert config["hf"]["python"] == "${GPU4PYSCF_PYTHON}"
+    assert config["physical"]["reference_dft"] == 512
+    assert config["dft"]["backend"] == "gpu4pyscf"
+    assert config["dft"]["python"] == "${GPU4PYSCF_PYTHON}"
     assert config["physical"]["n_star_menu"] == [512, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288]
     assert config["physical"]["cost_test_points"][-1] == 2048
     config["physical"]["rbf_centers"] = 11
@@ -53,11 +53,11 @@ def test_frozen_molecule_identity_cannot_be_relabelled():
     from deltatilt.backends.prepare import MOLECULES, validate_frozen_identity
     _, key, rotor = MOLECULES["F1"]
     domain = SimpleNamespace(record={"molecule": "F1", "inchikey": key, "main_torsion_indices": rotor,
-                                     "status": "frozen", "HF_permitted": True})
+                                     "status": "frozen", "DFT_permitted": True})
     validate_frozen_identity("F1", domain)
     with pytest.raises(ValueError, match="身份"):
         validate_frozen_identity("F2", domain)
-    domain.record["HF_permitted"] = False
+    domain.record["DFT_permitted"] = False
     with pytest.raises(ValueError, match="冻结"):
         validate_frozen_identity("F1", domain)
 

@@ -196,7 +196,7 @@ def test_comparator_workflow(tmp_path):
         code=1,
         base=base,
         domain=domain,
-        queries=SimpleNamespace(source_query=sources, hf_values=labels),
+        queries=SimpleNamespace(source_query=sources, dft_values=labels),
         config={"limits": {"max_rejection_proposals": None}},
     )
     cal = sample()
@@ -265,7 +265,7 @@ def test_staged_forecasts(tmp_path):
             )
         ],
     }
-    assert set(group_stage("t2", folder, prior, grid)) == {"baseline", "same_family", "cross_family", "mv"}
+    assert set(group_stage("t2", folder, prior, grid)) == {"baseline", "same_family", "cross_family", "delta"}
 
 
 def test_paired_curves_require_all_runs():
@@ -275,7 +275,7 @@ def test_paired_curves_require_all_runs():
                 str(n): {e: {"population": 0.5 + offset / np.sqrt(n)} for e in "PM"} for n in reuse.PREFIXES
             }
         }
-        for k, offset in (("mv", 1), ("ss", 2))
+        for k, offset in (("delta", 1), ("ss", 2))
     }
     result = {
         "reference": {"reference_result": {"p": 0.5}},
@@ -365,7 +365,7 @@ def test_research_streams_are_separate(tmp_path):
     )
     calls = []
 
-    def hf(y, role):
+    def dft(y, role):
         calls.append((len(y), role))
         return None, -y[:, 0], None
 
@@ -378,7 +378,7 @@ def test_research_streams_are_separate(tmp_path):
         directory=tmp_path,
         base=base,
         domain=domain,
-        queries=SimpleNamespace(source_query=sources, hf_values=hf),
+        queries=SimpleNamespace(source_query=sources, dft_values=dft),
         config={"limits": {"max_rejection_proposals": None}},
     )
     for i, role in enumerate(("optimization", "calibration", "validation")):
@@ -431,12 +431,12 @@ def test_summary_pools_risks_before_dividing(tmp_path):
                 folder / "validate.json",
                 dict(t0=[4 * m, 1, 2, 3, 4], t1=[2], signed=[1, 2], joint=dict(joint=1, off=3)),
             )
-            atomic_json(folder / "t2.json", dict(baseline=m, same_family=1, cross_family=2, mv=0.5,
+            atomic_json(folder / "t2.json", dict(baseline=m, same_family=1, cross_family=2, delta=0.5,
                 objectives=dict(ss=m,energy_target=1.,risk_half=.5)))
             atomic_json(folder / "score.json", {"32": {"scores": units}, "96": {"scores": units}})
     summary = panel_summary(tmp_path)
     assert summary["t0"]["off24"]["validation_ratio"] == pytest.approx(0.1)
-    assert summary["t2"]["ratios"]["mv"] == pytest.approx(0.2)
+    assert summary["t2"]["ratios"]["delta"] == pytest.approx(0.2)
     assert summary["pairings"]["4-96-cross"]["better"] == 64
     assert summary["pairings"]["4-96-cross_average"]["better"] == 16
     assert summary["objective_risk_ratios"]["panel"]["energy_target"] == pytest.approx(.4)
@@ -455,7 +455,6 @@ def test_shared_error_sweep_uses_fixed_design():
     fit, model = pool(0)
     design, dm = pool(1)
     pools, models = zip(*(pool(j) for j in range(2, 6)))
-    # Independent replicas with identical means give a known spectral Gram.
     gram = error_gram([hm.COUNTS[1, c] for c in hm.WIDTHS], 0.9, 1.1)
     x = rng.normal(size=(32, 5))
     q = np.linalg.qr(x - x.mean(0))[0]
@@ -501,7 +500,7 @@ def test_objective_diagnostic_uses_reference_denominator_and_independent_masses(
     candidates = {k: Candidate("base", np.zeros(0)).to_dict() for k in DIAGNOSTIC_ENERGY}
     certs = {k: dict(point_gate=True,estimates=[.4,.4]) for k in ("base", *DIAGNOSTIC_ENERGY)}
     group = dict(group=2, diagnostics=dict(candidates=candidates, constants={"certificates":certs}))
-    ref = dict(n_hf=2048,local_ok=True,state_names=["g2/ss"]+["g2/diagnostic/"+k for k in REFERENCE_ENERGY],
+    ref = dict(n_dft=2048,local_ok=True,state_names=["g2/ss"]+["g2/diagnostic/"+k for k in REFERENCE_ENERGY],
                reference_result=dict(p=.5,state_risks=[{"point":v} for v in (.2,.3,.4,.5)]))
     out = fc.objective_risks(group, ref, None, d)
     assert out["ss"] == .2 and out["risk_half"] == .5

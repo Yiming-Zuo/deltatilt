@@ -25,7 +25,7 @@ def test_aliases_preserve_identity_and_cli_selection(identity, label):
     assert parser().parse_args(["train-flow", "configs/physical.json", "--molecule", label, "--output", "unused"]).molecule == identity
     _, key, rotor = MOLECULES[identity]
     domain = SimpleNamespace(record={"molecule": identity, "inchikey": key,
-        "main_torsion_indices": rotor, "status": "frozen", "HF_permitted": True})
+        "main_torsion_indices": rotor, "status": "frozen", "DFT_permitted": True})
     validate_frozen_identity(label, domain)
 
 

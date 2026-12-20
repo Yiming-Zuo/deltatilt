@@ -12,7 +12,6 @@ from .dictionary import Dictionary, TEMPERATURES
 
 
 def _logsumexp1d(values) -> float:
-    """Fast 1-D pure-NumPy logsumexp (matches scipy.special.logsumexp without array_api overhead)."""
     arr = np.asarray(values, dtype=float)
     if arr.size == 0:
         return -math.inf
@@ -37,17 +36,17 @@ class CalibrationData:
         return CalibrationData(*(getattr(self, k)[take] for k in self.__dataclass_fields__ if k != "role"),
                                role=self.role)
 
-    def validate(self, require_hf=True):
+    def validate(self, require_dft=True):
         n = len(self.y)
         for name in ("region", "log_pre", "log_jac", "source_u", "sample_ids"):
             if len(getattr(self, name)) != n:
                 raise ValueError(f"{name} 行数不匹配")
         if len(np.unique(self.sample_ids)) != n:
             raise ValueError("重复 sample_id 不能视为独立点")
-        if require_hf and (len(self.log_f) != n or not np.isfinite(self.log_f).all()):
-            raise ValueError("HF 失败或非有限值必须保留为失败，不能继续校准")
-        if require_hf and not np.isin(self.region, (0, 1)).all():
-            raise ValueError("HF 查询只能位于合法的 C/O 区域")
+        if require_dft and (len(self.log_f) != n or not np.isfinite(self.log_f).all()):
+            raise ValueError("DFT 失败或非有限值必须保留为失败，不能继续校准")
+        if require_dft and not np.isin(self.region, (0, 1)).all():
+            raise ValueError("DFT 查询只能位于合法的 C/O 区域")
         return self
 
 
@@ -87,7 +86,7 @@ class Candidate:
         if self.name == "base":
             return ()
         required = set() if self.source == 4 else {self.source}
-        if self.variant in ("mv", "energy", "stacking"):
+        if self.variant in ("delta", "energy", "stacking"):
             required |= {0, 1, 2}
         elif self.variant == "same_family":
             required |= {0, 1}
@@ -151,7 +150,7 @@ def _weighted_moments(phi, logs):
     log_total = _logsumexp1d(logs)
     probability = np.exp(logs-log_total)
     if np.any(probability == 0):
-        raise FloatingPointError("归一化矩权重下溢；不删除该点或裁剪HF权重")
+        raise FloatingPointError("归一化矩权重下溢；不删除该点或裁剪DFT权重")
     mean = probability @ phi
     centered = phi-mean
     covariance = (centered.T * probability) @ centered
@@ -208,7 +207,7 @@ class RiskObjective:
             logs.append(la-np.log(len(a))+lb-np.log(len(b))-2*log_I)
             pb, pa = np.exp(b-lb), np.exp(a-la)
             if np.any(pb == 0) or np.any(pa == 0):
-                raise FloatingPointError("归一化矩权重下溢；不删除该点或裁剪HF权重")
+                raise FloatingPointError("归一化矩权重下溢；不删除该点或裁剪DFT权重")
             grads.append(pb @ phi - pa @ bank)
         logits = np.array(logs) + np.log([1-self.quota, self.quota])
         f = _logsumexp1d(logits)
@@ -221,14 +220,14 @@ def energy_log_weights(log_w, region, base_mass, measure):
     """Normalize within each training or held-out subset, with one shared intercept."""
     log_w = np.asarray(log_w, dtype=float)
     region = np.asarray(region)
-    if measure not in ("q0", "hf_target") or not np.isin(region, (0, 1)).all():
+    if measure not in ("q0", "dft_target") or not np.isin(region, (0, 1)).all():
         raise ValueError("Invalid energy measure or stratum")
     out = np.empty_like(log_w)
     for r in (0, 1):
         mask = region == r
         if not mask.any():
             raise ValueError("Missing energy-fit stratum")
-        if measure == "hf_target":
+        if measure == "dft_target":
             z = log_w[mask] - np.max(log_w[mask])
             out[mask] = z - _logsumexp1d(z) - np.log(2.)
         else:
@@ -241,7 +240,7 @@ class EnergyObjective:
     def __init__(self, phi, residual, log_importance, rho):
         weights = np.exp(np.asarray(log_importance)-_logsumexp1d(log_importance))
         if np.any(weights == 0) or not np.isfinite(weights).all():
-            raise FloatingPointError("HF目标校准权重下溢或非有限")
+            raise FloatingPointError("DFT目标校准权重下溢或非有限")
         phi, residual = np.asarray(phi), np.asarray(residual)
         self.phi = phi-weights @ phi
         self.residual = residual-weights @ residual
@@ -266,7 +265,6 @@ class EnergyObjective:
 
 
 def fit_newton(objective, size, *, max_steps=1200):
-    """Compatibility entry point for monotone accelerated projected gradients on the l1 ball."""
     alpha = np.zeros(size)
     y = alpha.copy()
     momentum = 1.
@@ -358,7 +356,7 @@ class _SearchCheckpoint:
         if self.path is None:
             return
         self.path.mkdir(parents=True, exist_ok=True)
-        meta = json.loads(json.dumps({"algorithm": "regional_energy_cv" if energy_measure == "hf_target" else "projected_gradient_gap_v2_energy_cv", "risk_estimator": risk_estimator, "dictionary": dictionary.to_dict(),
+        meta = json.loads(json.dumps({"algorithm": "regional_energy_cv" if energy_measure == "dft_target" else "projected_gradient_gap_v2_energy_cv", "risk_estimator": risk_estimator, "dictionary": dictionary.to_dict(),
                                     "grid": vars(grid), "variants": variants, "energy_measure": energy_measure,
                                     "data_role": data.role, "bank_role": bank.role}))
         arrays = {prefix+key: np.asarray(getattr(obj, key)) for prefix, obj in (("cal_", data), ("bank_", bank))
@@ -401,20 +399,20 @@ class _SearchCheckpoint:
                 os.fsync(handle.fileno())
 
 
-def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants=("ss", "mv"), progress=None, checkpoint_path=None, energy_measure=None, risk_estimator="squared_diff"):
+def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants=("ss", "delta"), progress=None, checkpoint_path=None, energy_measure=None, risk_estimator="squared_diff"):
 
     function_start, function_cpu = time.perf_counter(), time.process_time()
     data.validate()
     if data.role != "calibration" or opt_bank.role != "optimization_bank":
         raise ValueError("拟合仅可消费 calibration 和 optimization_bank")
     if np.intersect1d(data.sample_ids, opt_bank.sample_ids).size:
-        raise ValueError("HF 校准与优化 bank 的随机点角色重叠")
+        raise ValueError("DFT 校准与优化 bank 的随机点角色重叠")
     base_mass = np.asarray(base_mass)
     if base_mass.shape != (2,) or np.any(base_mass <= 0) or np.sum(base_mass) > 1+1e-12:
         raise ValueError("A_R(0) 必须是 q_pre 下的正区域质量")
     grid = SearchGrid() if grid is None else grid
-    if "energy" in variants and energy_measure not in ("q0", "hf_target"):
-        raise ValueError("energy-fitting 需要显式指定 q0 或 hf_target")
+    if "energy" in variants and energy_measure not in ("q0", "dft_target"):
+        raise ValueError("energy-fitting 需要显式指定 q0 或 dft_target")
     checkpoint = _SearchCheckpoint(checkpoint_path, data, opt_bank, dictionary, base_mass, grid, variants, energy_measure, risk_estimator)
     folds = folds_by_region(data.region, data.sample_ids)
     log_w = data.log_f-data.log_pre+np.log(base_mass[data.region])
@@ -506,7 +504,7 @@ def fit_candidates(data, dictionary, opt_bank, base_mass, *, grid=None, variants
                 if progress is not None:
                     progress(variant, item_index+1, len(grid.items()))
             if best is None:
-                size = 132 if variant in ("mv", "energy", "stacking") else 131 if variant in ("same_family", "cross_family") else 130
+                size = 132 if variant in ("delta", "energy", "stacking") else 131 if variant in ("same_family", "cross_family") else 130
                 output[variant] = Candidate(variant, np.zeros(size), source=4 if variant == "equal_energy" else 0,
                                             variant=variant, status="undecided_all_grid_items_failed")
                 audit["executed_timing_seconds"][variant] = time.perf_counter()-variant_start

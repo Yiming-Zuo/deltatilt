@@ -391,14 +391,14 @@ def test_bank_prefixes_are_integer_counts_and_weight_gap_is_a_lower_bound():
 
 
 @pytest.mark.parametrize("fallback", [None, .5])
-def test_explicit_nonzero_oracle_failure_is_not_ignored_for_controlled_measure(fallback):
+def test_explicit_nonzero_evaluator_failure_is_not_ignored_for_controlled_measure(fallback):
     _, uniform = complete_controlled_program()
     uniform.failure_certificate = ProgramFailureCertificate(
         "controlled-engine-can-fail", 5000, 1e-8, 0., scalar_failure_fallback=fallback)
     result = uniform.compile()
     assert result["status"] == "unresolved"
-    assert result["reason"] == ("legal_HF_or_numerical_failure_leaves_output_undefined" if fallback is None
-                                else "nonzero_oracle_failure_needs_explicit_joint_fallback_kernel")
+    assert result["reason"] == ("legal_DFT_or_numerical_failure_leaves_output_undefined" if fallback is None
+                                else "nonzero_evaluator_failure_needs_explicit_joint_fallback_kernel")
 
 
 def write_runtime_interface_fixture(tmp_path, *, groups=5, no_nstar=False):
@@ -416,14 +416,14 @@ def write_runtime_interface_fixture(tmp_path, *, groups=5, no_nstar=False):
     configuration = {"seed": seed, "physical": settings, "rt_kcal_mol": .59616,
                      "limits": {"max_rejection_proposals": 10000}}
     save(run / "run.json", {"config": {"molecule": "F1", "config": configuration}, "stages": {}})
-    chosen_names = ["mv", "ss", "base", "mv", "ss"]
+    chosen_names = ["delta", "ss", "base", "delta", "ss"]
     candidates = {
         "base": {"name": "base", "alpha": [0.], "source": 0, "beta_index": 0,
                  "bandwidth_index": 0, "variant": "base", "k": 4, "n_star": 128, "status": "ok"},
         "ss": {"name": "ss", "alpha": [.01], "source": 1, "beta_index": 1,
                "bandwidth_index": 1, "variant": "ss", "k": 3, "n_star": 512, "status": "ok"},
-        "mv": {"name": "mv", "alpha": [.02], "source": 2, "beta_index": 2,
-               "bandwidth_index": 2, "variant": "mv", "k": 5, "n_star": None if no_nstar else 768, "status": "ok"},
+        "delta": {"name": "delta", "alpha": [.02], "source": 2, "beta_index": 2,
+               "bandwidth_index": 2, "variant": "delta", "k": 5, "n_star": None if no_nstar else 768, "status": "ok"},
     }
     raw = np.array([[.5-1/64, .5+1/64], [.5+1/64, .5-1/64],
                     [.5-1/128, .5+1/128], [.5+1/128, .5-1/128]])
@@ -433,7 +433,7 @@ def write_runtime_interface_fixture(tmp_path, *, groups=5, no_nstar=False):
         response_map[f"g{group}/{chosen}"] = "response"
         stage = run / "stages"
         save(stage / f"g{group}-freeze.json", {"frozen_before_validation": True, "candidates": candidates})
-        save(stage / f"g{group}-adoption.json", {"baseline": "ss", "multiview": chosen})
+        save(stage / f"g{group}-adoption.json", {"baseline": "ss", "delta": chosen})
         save(stage / f"g{group}-production-protocol.json", {
             "scheme": "independent_region_streams_v1", "region_channels": [0, 1],
             "paired_methods_share_within_region": True, "seed": seed, "group": group, "molecule_code": molecule})
@@ -442,7 +442,7 @@ def write_runtime_interface_fixture(tmp_path, *, groups=5, no_nstar=False):
                        "structural_support": [[.47, .47], [.53, .53]]}
         look = {"certificate_pairs": 4, "certificates": {chosen: certificate}}
         save(stage / f"g{group}-production-constants.json", {
-            "method_stops": {"mv": 0}, "looks": [look], "certificates": {chosen: certificate}})
+            "method_stops": {"delta": 0}, "looks": [look], "certificates": {chosen: certificate}})
         bank = run / f"g{group}" / "banks"
         save(bank / "context.json", {"group": group, "seed": seed, "molecule": molecule,
                                     "settings": {"looks": [16, 32, 64]}})
@@ -470,7 +470,7 @@ def write_runtime_interface_fixture(tmp_path, *, groups=5, no_nstar=False):
 
 def test_request_adapter_extracts_five_actual_states_and_raw_prefixes(tmp_path):
     run, primitive, chosen, candidates = write_runtime_interface_fixture(tmp_path)
-    prepared = prepare_constant_effect_request(run, primitive, "mv")
+    prepared = prepare_constant_effect_request(run, primitive, "delta")
     assert prepared["status"] == "prepared" and prepared["groups"] == 5
     assert prepared["scalar_failure_fallback"] is None
     request = json.loads(open(prepared["request_path"], encoding="utf-8").read())
@@ -500,7 +500,7 @@ def test_request_adapter_does_not_certify_incomplete_or_old_runtime(tmp_path, fa
         row = json.loads(path.read_text())
         row["scheme"] = "shared_single_rng_v0"
         path.write_text(json.dumps(row))
-    result = prepare_constant_effect_request(run, primitive, "mv")
+    result = prepare_constant_effect_request(run, primitive, "delta")
     assert result["status"] == "undecided"
     assert result["reason"] in ("requires_five_complete_independent_groups", "missing_complete_raw_group_state",
                                 "actual_production_stream_does_not_match_joint_kernel")
@@ -517,7 +517,7 @@ def test_request_adapter_requires_contiguous_complete_raw_T_chunks(tmp_path, fai
         path.unlink()
     else:
         np.save(path, np.full((1, 2), .5))
-    result = prepare_constant_effect_request(run, primitive, "mv")
+    result = prepare_constant_effect_request(run, primitive, "delta")
     assert result["status"] == "undecided"
     assert result["reason"] in ("raw_T_chunks_overlap_or_have_gaps", "raw_T_prefix_missing", "raw_T_chunk_shape_mismatch")
 
@@ -525,7 +525,7 @@ def test_request_adapter_requires_contiguous_complete_raw_T_chunks(tmp_path, fai
 @pytest.mark.parametrize("failure", ["handwritten_normalizer", "changed_point_record", "missing_chunk"])
 def test_request_loader_recomputes_constants_and_blocks_summary_substitution(tmp_path, failure):
     run, primitive, chosen, _ = write_runtime_interface_fixture(tmp_path)
-    prepared = prepare_constant_effect_request(run, primitive, "mv")
+    prepared = prepare_constant_effect_request(run, primitive, "delta")
     path = prepared["request_path"]
     if failure == "handwritten_normalizer":
         request = json.loads(open(path, encoding="utf-8").read())
@@ -557,17 +557,17 @@ def test_native_program_never_gains_a_scalar_failure_fallback_from_primitive_inp
     run, primitive, _, _ = write_runtime_interface_fixture(tmp_path)
     data = json.loads(primitive.read_text())
     data["program_failure_certificate"] = {
-        "certificate_id": "injected-fallback", "maximum_hf_queries": 5000,
-        "per_query_hf_failure_upper": 0., "numerical_failure_upper": 0.,
+        "certificate_id": "injected-fallback", "maximum_dft_queries": 5000,
+        "per_query_dft_failure_upper": 0., "numerical_failure_upper": 0.,
         "scalar_failure_fallback": .5}
     primitive.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="不能新增"):
-        prepare_constant_effect_request(run, primitive, "mv")
+        prepare_constant_effect_request(run, primitive, "delta")
 
 
 def test_equal_precision_distinguishes_unverified_totality_from_observed_failure(tmp_path):
     run, primitive, _, _ = write_runtime_interface_fixture(tmp_path)
-    prepared = prepare_constant_effect_request(run, primitive, "mv", endpoint="equal_precision")
+    prepared = prepare_constant_effect_request(run, primitive, "delta", endpoint="equal_precision")
     assert prepared["status"] == "prepared"
     result = run_constant_effect_request(prepared["request_path"])
     assert result["status"] == "undecided"
@@ -583,13 +583,13 @@ def test_equal_precision_distinguishes_unverified_totality_from_observed_failure
 
 def test_actual_missing_nstar_is_normal_failure_and_keeps_fixed_budget_request(tmp_path):
     run, primitive, _, _ = write_runtime_interface_fixture(tmp_path, no_nstar=True)
-    missing = prepare_constant_effect_request(run, primitive, "mv", endpoint="equal_precision")
+    missing = prepare_constant_effect_request(run, primitive, "delta", endpoint="equal_precision")
     assert missing["status"] == "undecided"
     assert missing["reason"] == "no_nstar_frozen_on_calibration"
     assert missing["reason_category"] == "observed_algorithm_outcome"
     assert missing["observed_nstar_status"] == "missing"
     assert missing["group"] == 0
-    budget = prepare_constant_effect_request(run, primitive, "mv", endpoint="equal_budget")
+    budget = prepare_constant_effect_request(run, primitive, "delta", endpoint="equal_budget")
     assert budget["status"] == "prepared"
 
 
@@ -606,11 +606,11 @@ def test_request_preparation_binds_actual_stage_and_selected_bank_certificate(tm
     elif drift == "bank_point":
         bank["certificates"][chosen[0]]["estimates"][1] = .501
     else:
-        stage["method_stops"]["mv"] = None
+        stage["method_stops"]["delta"] = None
         stage["certificates"][chosen[0]]["estimates"][0] = .501
     stage_path.write_text(json.dumps(stage))
     bank_path.write_text(json.dumps(bank))
-    result = prepare_constant_effect_request(run, primitive, "mv")
+    result = prepare_constant_effect_request(run, primitive, "delta")
     assert result["status"] == "undecided"
     assert "certificate" in result["reason"] or "constant" in result["reason"] or "look" in result["reason"]
 
@@ -621,9 +621,9 @@ def test_request_loader_rechecks_actual_stage_after_request_was_created(tmp_path
     stage_path = run / "stages/g0-production-constants.json"
     stage = json.loads(stage_path.read_text())
     if last_dictionary:
-        stage["method_stops"]["mv"] = None
+        stage["method_stops"]["delta"] = None
         stage_path.write_text(json.dumps(stage))
-    prepared = prepare_constant_effect_request(run, primitive, "mv")
+    prepared = prepare_constant_effect_request(run, primitive, "delta")
     assert prepared["status"] == "prepared"
     if last_dictionary:
         stage["certificates"][chosen[0]]["estimates"][0] = .501
@@ -643,7 +643,7 @@ def test_primitive_partition_identity_must_match_its_owning_inputs(tmp_path, fie
     else:
         data["feature_input_identity"][f"g0/{chosen[0]}"][field] = {"wrong_fixture_identity": field}
     primitive.write_text(json.dumps(data))
-    result = prepare_constant_effect_request(run, primitive, "mv")
+    result = prepare_constant_effect_request(run, primitive, "delta")
     assert result["status"] == "undecided"
     assert result["reason"] in ("primitive_partition_input_identity_missing_or_mismatched",
                                 "primitive_feature_partition_input_identity_missing_or_mismatched")
@@ -652,7 +652,7 @@ def test_primitive_partition_identity_must_match_its_owning_inputs(tmp_path, fie
 @pytest.mark.parametrize("field", ["target_identity", "flow", "energy_anchor", "dictionary", "sources"])
 def test_request_loader_detects_owning_run_identity_drift(tmp_path, field):
     run, primitive, _, _ = write_runtime_interface_fixture(tmp_path)
-    prepared = prepare_constant_effect_request(run, primitive, "mv")
+    prepared = prepare_constant_effect_request(run, primitive, "delta")
     assert prepared["status"] == "prepared"
     if field in ("target_identity", "flow"):
         path = run / "run.json"
@@ -677,6 +677,6 @@ def test_controlled_interface_fixture_still_requires_explicit_input_identity(tmp
     data = json.loads(primitive.read_text())
     del data["input_identity"]
     primitive.write_text(json.dumps(data))
-    result = prepare_constant_effect_request(run, primitive, "mv")
+    result = prepare_constant_effect_request(run, primitive, "delta")
     assert result["status"] == "undecided"
     assert result["reason"] == "primitive_partition_input_identity_missing_or_mismatched"

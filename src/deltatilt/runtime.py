@@ -185,8 +185,8 @@ class CostLedger:
             deployment TEXT NOT NULL, method TEXT NOT NULL, event_id TEXT NOT NULL,
             predecessors TEXT NOT NULL, PRIMARY KEY(deployment, method, event_id))""")
         self.connection.execute("""CREATE TABLE IF NOT EXISTS energy_cache (
-            oracle TEXT NOT NULL, geometry TEXT NOT NULL, value REAL NOT NULL,
-            event_id TEXT NOT NULL, PRIMARY KEY(oracle, geometry))""")
+            evaluator TEXT NOT NULL, geometry TEXT NOT NULL, value REAL NOT NULL,
+            event_id TEXT NOT NULL, PRIMARY KEY(evaluator, geometry))""")
         self.connection.commit()
 
     def close(self):
@@ -222,8 +222,8 @@ class CostLedger:
 
     def charge(self, deployment: str, method: str, event_id: str,
                predecessors: tuple[str, ...] = ()):
-        if method not in {"ss", "mv"}:
-            raise ValueError("正式生产方法仅为 ss 与 mv")
+        if method not in {"ss", "delta"}:
+            raise ValueError("正式生产方法仅为 ss 与 delta")
         if self.connection.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone() is None:
             raise ValueError("计费事件不存在")
         if len(set(predecessors)) != len(predecessors) or event_id in predecessors:
@@ -239,22 +239,22 @@ class CostLedger:
                                 (deployment, method, event_id, json.dumps(parents)))
         self.connection.commit()
 
-    def cached_energy(self, oracle: str, geometry: str):
-        return self.connection.execute("SELECT value,event_id FROM energy_cache WHERE oracle=? AND geometry=?",
-                                       (oracle, geometry)).fetchone()
+    def cached_energy(self, evaluator: str, geometry: str):
+        return self.connection.execute("SELECT value,event_id FROM energy_cache WHERE evaluator=? AND geometry=?",
+                                       (evaluator, geometry)).fetchone()
 
-    def save_energy(self, oracle: str, geometry: str, value: float, event_id: str):
+    def save_energy(self, evaluator: str, geometry: str, value: float, event_id: str):
         if not math.isfinite(value):
             raise RunError("nonfinite_energy", "失败或非有限能量不能进入成功缓存")
         event = self.connection.execute("SELECT success FROM events WHERE id=?", (event_id,)).fetchone()
         if event is None or event[0] != 1:
             raise RunError("invalid_energy_event", "成功能量缓存必须关联已保存的成功事件")
-        previous = self.cached_energy(oracle, geometry)
+        previous = self.cached_energy(evaluator, geometry)
         if previous is not None:
             if previous != (value, event_id):
                 raise RunError("energy_cache_changed", "同一查询的成功缓存不能替换")
             return
-        self.connection.execute("INSERT INTO energy_cache VALUES (?,?,?,?)", (oracle, geometry, value, event_id))
+        self.connection.execute("INSERT INTO energy_cache VALUES (?,?,?,?)", (evaluator, geometry, value, event_id))
         self.connection.commit()
 
     def summary(self) -> dict:

@@ -118,10 +118,10 @@ class Dictionary:
         return {"source": source, "equal_source": equal_source, "geometry": geometry, "indicator": (np.asarray(region) == 0).astype(float), "difference": np.tanh(diff)}
 
     @staticmethod
-    def assemble(blocks, source=0, beta_index=1, bandwidth_index=1, variant="mv"):
+    def assemble(blocks, source=0, beta_index=1, bandwidth_index=1, variant="delta"):
         source_column = blocks["equal_source"][beta_index, :, None] if source == 4 else blocks["source"][beta_index, :, source, None]
         columns = [source_column, blocks["geometry"][bandwidth_index], blocks["indicator"][:, None]]
-        if variant in ("mv", "energy", "stacking"):
+        if variant in ("delta", "energy", "stacking"):
             columns.append(blocks["difference"])
         elif variant == "same_family":
             columns.append(blocks["difference"][:, :1])
@@ -134,15 +134,15 @@ class Dictionary:
             raise ValueError("有界特征不满足 |phi|≤1")
         return result
 
-    def transform(self, y, source_u, log_pre, log_jac, region, *, source=0, beta_index=1, bandwidth_index=1, variant="mv"):
+    def transform(self, y, source_u, log_pre, log_jac, region, *, source=0, beta_index=1, bandwidth_index=1, variant="delta"):
         return self.assemble(self.blocks(y, source_u, log_pre, log_jac, region), source, beta_index, bandwidth_index, variant)
 
-    def transform_partial(self, y, source_u, log_pre, log_jac, region, *, source=0, beta_index=1, bandwidth_index=1, variant="mv"):
+    def transform_partial(self, y, source_u, log_pre, log_jac, region, *, source=0, beta_index=1, bandwidth_index=1, variant="delta"):
 
         y, log_pre, log_jac = _array(y, 2), _array(log_pre, 1), _array(log_jac, 1)
         source_u = {int(key): _array(value, 1) for key, value in source_u.items()}
         needed = {0, 1, 2, 3} if source == 4 else {source}
-        if variant in ("mv", "energy", "stacking"):
+        if variant in ("delta", "energy", "stacking"):
             needed |= {0, 1, 2}
         elif variant == "same_family":
             needed |= {0, 1}
@@ -160,7 +160,7 @@ class Dictionary:
         h = self.h0*(0.5, 1.0, 2.0)[bandwidth_index]
         geometry = np.exp(-d2/(2*h*h))-self.rbf_means[bandwidth_index]
         columns = [source_feature[:, None], geometry, (np.asarray(region) == 0)[:, None].astype(float)]
-        difference_indices = (0, 1) if variant in ("mv", "energy", "stacking") else (0,) if variant == "same_family" else (1,) if variant == "cross_family" else ()
+        difference_indices = (0, 1) if variant in ("delta", "energy", "stacking") else (0,) if variant == "same_family" else (1,) if variant == "cross_family" else ()
         for j in difference_indices:
             difference = source_u[0]-source_u[j+1]-self.difference_anchor[j]
             columns.append((np.tanh(difference/self.difference_scales[j]) if self.difference_scales[j] else np.zeros(len(y)))[:, None])

@@ -89,7 +89,7 @@ def observations(values, reference, training_variance: float) -> Observations:
     return Observations(x, mean, cov, gram, v, u, ell, pcov, qgram, m, n, training_variance, x_error, ref_error)
 
 
-def hf_calibration(obs: Observations, positions, labels, strong: int, weak: int) -> dict:
+def dft_calibration(obs: Observations, positions, labels, strong: int, weak: int) -> dict:
 
     positions = np.asarray(positions, dtype=int)
     h = np.asarray(labels, dtype=float)
@@ -115,14 +115,14 @@ def hf_calibration(obs: Observations, positions, labels, strong: int, weak: int)
             "calibration_size": n, "status": "point_estimate"}
 
 
-def hf_calibration_uncentered(values, obs: Observations, positions, labels, strong, weak):
+def dft_calibration_uncentered(values, obs: Observations, positions, labels, strong, weak):
 
     shift = np.asarray(values, dtype=float)[:, strong].mean()
-    return hf_calibration(obs, positions, np.asarray(labels)-shift, strong, weak)
+    return dft_calibration(obs, positions, np.asarray(labels)-shift, strong, weak)
 
 
-def test_moments(obs: Observations, hf, strong: int, weak: int) -> dict:
-    h = centered(hf)
+def test_moments(obs: Observations, dft, strong: int, weak: int) -> dict:
+    h = centered(dft)
     if h.shape != (obs.pool_size,):
         raise ValueError("独立确认须完整主池标签")
     e = project(obs.mean[strong]-h, obs.reference)
@@ -139,7 +139,7 @@ def endpoints(moment, r: int, weight=None):
     b, h, l0 = A+(vs-c)/r, D+(vs+vw-2*c)/r, E+vs/r
     w = -b/h if h > 0 else None
     used = w if weight is None else float(weight)
-    result = {"E": E, "A": A, "D": D, "B": b, "H": h, "L0": l0, "weight": used, "oracle_weight": w,
+    result = {"E": E, "A": A, "D": D, "B": b, "H": h, "L0": l0, "weight": used, "evaluator_weight": w,
               "fraction_mean": A*A/(D*E) if D>0 and E>0 else None,
               "fraction_train": b*b/(h*l0) if h>0 and l0>0 else None,
               "gain": -2*b*used-h*used*used if used is not None else None,
@@ -163,10 +163,10 @@ def regime(b, h):
     return 'reverse_extrapolation'
 
 
-def design_statistics(obs, hf, strong, weak_indices, sample_size, block_size=256):
+def design_statistics(obs, dft, strong, weak_indices, sample_size, block_size=256):
 
 
-    h = np.asarray(hf, dtype=float)
+    h = np.asarray(dft, dtype=float)
     N, n = obs.pool_size, int(sample_size)
     if N < 4 or not 2 <= n <= N or h.shape != (N,) or not np.isfinite(h).all():
         raise ValueError("HT 设计协方差输入无效")
@@ -203,7 +203,7 @@ def design_statistics(obs, hf, strong, weak_indices, sample_size, block_size=256
     return target, covariance
 
 
-def frozen_projection_outer(main_values,outer_values,main_reference,outer_reference,main_hf,outer_hf,
+def frozen_projection_outer(main_values,outer_values,main_reference,outer_reference,main_dft,outer_dft,
                             strong,weak,weight,replicas=1):
 
     main=np.asarray(main_values,float);other=np.asarray(outer_values,float)
@@ -216,8 +216,8 @@ def frozen_projection_outer(main_values,outer_values,main_reference,outer_refere
     U=float(np.mean(v_main*v_main))
     if U<=0:raise ValueError('主池冻结投影退化')
     if main.shape[:2]!=other.shape[:2] or main.shape[0]<2:raise ValueError('外池副本身份不匹配')
-    error_main=main[:,strong]-np.asarray(main_hf)
-    error_outer=other[:,strong]-np.asarray(outer_hf)
+    error_main=main[:,strong]-np.asarray(main_dft)
+    error_outer=other[:,strong]-np.asarray(outer_dft)
     direction_main=main[:,strong]-main[:,weak]
     direction_outer=other[:,strong]-other[:,weak]
     def apply(f_main,f_outer):

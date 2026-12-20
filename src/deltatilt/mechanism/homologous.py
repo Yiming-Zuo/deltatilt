@@ -1,4 +1,3 @@
-"""Shared CHNO MACE series. All energies supplied to training are in eV."""
 
 import json
 from pathlib import Path
@@ -122,7 +121,6 @@ def prepare(train, valid, directory, *, smoke=False):
 
 
 def predict(directory, numbers, xyz, device="cpu", *, indices=None, smoke=False):
-    """Apply each checkpoint to one molecule, never fit per-molecule replicas."""
     import torch
     from .training import predict_energies
 

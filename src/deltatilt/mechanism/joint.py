@@ -122,7 +122,7 @@ def endpoint_intervals(E,A,D,gamma_cov,strong,weak,replicas,weight=None,predicti
     result['fraction_train']=(B.square()/(H*L0)).intersect(I(0.,1.)) if H.lo>0 and L0.lo>0 else I(-np.inf,np.inf)
     if result['fraction_train'] is None:result['fraction_train']=I(-np.inf,np.inf)
     result['weight']=-B/H if H.lo>0 else I(-np.inf,np.inf)
-    result['oracle_gain']=B.square()/H if H.lo>0 else I(-np.inf,np.inf)
+    result['evaluator_gain']=B.square()/H if H.lo>0 else I(-np.inf,np.inf)
     if weight is not None:
         gain=-2*B*weight-H*weight*weight
         result['gain']=gain
@@ -170,12 +170,12 @@ def _matrix_constraints(check,computed,observed,label):
             check.equal(computed[i,j],observed[i,j],f'{label}_{i}_{j}')
 
 
-def interval_design(obs, hf, strong, weak_indices, sample_size, certified=None):
+def interval_design(obs, dft, strong, weak_indices, sample_size, certified=None):
 
     N,n=obs.pool_size,sample_size
     certified=certified or certified_observations(obs)
     mean=certified['mean'];me=certified['mean_error']
-    e=[I(down(float(x)-me),up(float(x)+me))-h for x,h in zip(mean[strong],hf)]
+    e=[I(down(float(x)-me),up(float(x)+me))-h for x,h in zip(mean[strong],dft)]
     v=[I(down(float(x)-obs.reference_center_error),up(float(x)+obs.reference_center_error)) for x in obs.reference]
     U=certified['U']
     z=np.array([[I(down(float(mean[strong,i]-mean[w,i])-2*me),up(float(mean[strong,i]-mean[w,i])+2*me))-(certified['ell'][strong]-certified['ell'][w])/U*v[i] for w in weak_indices] for i in range(N)],dtype=object)
@@ -257,7 +257,7 @@ class FitJointModel:
         d.update(piv)
         if self.calibration is not None:
             positions=np.asarray(self.calibration['positions'],int);labels=np.asarray(self.calibration['labels'],float)
-            if len(positions)<2 or len(np.unique(positions))!=len(positions) or len(labels)!=len(positions):raise ValueError('HF 校准格式无效')
+            if len(positions)<2 or len(np.unique(positions))!=len(positions) or len(labels)!=len(positions):raise ValueError('DFT 校准格式无效')
             fmax=(I(max(gmax[s],0),max(gmax[s],0)).sqrt()+I(max(Emax,0),max(Emax,0)).sqrt()).square().hi
             hnorm=(constant('1.005')*I(fmax,fmax).sqrt()+constant('.005')*I(gmax[s],gmax[s]).sqrt()+(constant('.0025')*constant('.99')*I(Emax,Emax)).sqrt()).square().hi
             radius=(I(float(self.obs.pool_size),float(self.obs.pool_size))*I(hnorm,hnorm)).sqrt().hi
@@ -266,7 +266,7 @@ class FitJointModel:
             lower,upper=down(float(max(labels-radius))),up(float(min(labels+radius)))
             if lower>upper:
                 self.initial_incompatible=True
-                self.initial_contraction_certificate.append({'constraint':'HF anchor and shared centered norm','required_offset':[lower,upper]})
+                self.initial_contraction_certificate.append({'constraint':'DFT anchor and shared centered norm','required_offset':[lower,upper]})
                 offset=I(0.,0.)
             else:offset=I(lower,upper)
             self.h_offset_bound=offset;self.h_norm_bound=hnorm
@@ -293,14 +293,14 @@ class FitJointModel:
         q=np.array([box[f'q1_{i}'] for i in range(k)],dtype=object)
         LP=matmul(L,P);noise=matmul(LP,L.T)
         G=obs['A']-noise
-        hf=None
+        dft=None
         if self.calibration is not None:
-            hf=[I(self.known_labels[i],self.known_labels[i]) if i in self.known_labels else box[f'h_{i}'] for i in range(self.obs.pool_size)]
-            offset=isum(hf)/self.obs.pool_size
+            dft=[I(self.known_labels[i],self.known_labels[i]) if i in self.known_labels else box[f'h_{i}'] for i in range(self.obs.pool_size)]
+            offset=isum(dft)/self.obs.pool_size
 
-            hnorm=isum((value-offset).square() for value in hf)/self.obs.pool_size
+            hnorm=isum((value-offset).square() for value in dft)/self.obs.pool_size
             p=(G[s,s]+constant('1.0125')*E-hnorm)/constant('2.01')
-            check.equal(offset,self.h_offset_bound,'hf_offset_domain')
+            check.equal(offset,self.h_offset_bound,'dft_offset_domain')
             check.equal(p,self.p_bound,'derived_p_domain')
             narrowed=p.intersect(self.p_bound)
             if not numeric:
@@ -334,7 +334,7 @@ class FitJointModel:
                 check.equal(error-kernel[i,j],I(-self.window[i,j],self.window[i,j]),f'finite_window_{i}_{j}')
         factor=reference_factor(self.dimension)
         Gperp=constant('.0025')*constant('.99')*E
-        check.le(tau,factor*E,'reference_ball');check.le(residual.square(),Gperp*tau,'common_residual')
+        check.le(tau,factor*E,'reference_ball');check.le(residual.square(),Gperp*tau,'shared_error')
         check.psd(P-outer(q,q),'innovation_mean_psd');check.psd(S-T,'innovation_sample_psd');check.psd(T,'coordinate_sample_psd');check.psd(H,'signal_psd')
         if not check.possible:return Evaluation(False,{},reason=check.reason)
         gamma=matmul(L,L.T)*(1-tau/(self.dimension*U))
@@ -360,13 +360,13 @@ class FitJointModel:
                 row=endpoint_intervals(EH,AH,D,gamma,s,w,r,self.weights.get(key),pair_noise=pair_noise)
                 outputs.update({f'{key}.{name}':value for name,value in row.items()})
         if self.calibration is not None and check.possible:
-            self._hf_constraints(box,check,H,G,L,P,q,Lq,tau,residual,Gperp,p,EH,pair_data,hf)
+            self._dft_constraints(box,check,H,G,L,P,q,Lq,tau,residual,Gperp,p,EH,pair_data,dft)
         self.last_residuals=check.residuals
         return Evaluation(check.possible,outputs,check.feasible,check.reason)
 
-    def _hf_constraints(self,box,check,H,G,L,P,q,Lq,tau,residual,Gperp,p,EH,pair_data,hf):
+    def _dft_constraints(self,box,check,H,G,L,P,q,Lq,tau,residual,Gperp,p,EH,pair_data,dft):
         U=self.observed['U'];s=self.s;k=self.k
-        target,covariance=interval_design(self.obs,hf,s,self.weak,len(self.known_labels),self.observed)
+        target,covariance=interval_design(self.obs,dft,s,self.weak,len(self.known_labels),self.observed)
         delta=np.array([value-t for value,t in zip(self.calibration_observed,target)],dtype=object)
         ellipsoid=np.empty((len(delta)+1,len(delta)+1),dtype=object)
         ellipsoid[0,0]=I(float(36000*self.design_dimension),float(36000*self.design_dimension));ellipsoid[1:,1:]=covariance
@@ -377,7 +377,7 @@ class FitJointModel:
 
 
         if any(L[j,j+1].lo<=0 for j in [s,*self.weak]):
-            check.feasible=False;check.reason='hf_bridge_noise_scale_unidentified';return
+            check.feasible=False;check.reason='dft_bridge_noise_scale_unidentified';return
         kappaH=constant('1.005')*p+residual
         Nss=dot(L[s],matmul(P,L[s][:,None])[:,0])-tau*Lq[s].square()/U
         ys=(target[-1]-EH-Nss)/2+kappaH*tau.sqrt()*Lq[s]/U
@@ -394,13 +394,13 @@ class FitJointModel:
         block=np.empty((k+2,k+2),dtype=object);block[0,0]=Gperp;block[1,1]=tau;block[0,1]=block[1,0]=residual
         block[2:,2:]=P
         for i in range(k):block[0,i+2]=block[i+2,0]=cg[i];block[1,i+2]=block[i+2,1]=tau.sqrt()*q[i]
-        check.psd(block,'shared_hf_noise_gram')
+        check.psd(block,'shared_dft_noise_gram')
 
 
 class TestJointModel:
 
-    def __init__(self,obs,hf,parameters,widths,system,pivot,*,frozen=None,frozen_branches=None,weak_widths=(96,32),dimension=512):
-        self.obs=obs;self.hf=centered(hf);self.p=np.asarray(parameters,float);self.widths=tuple(map(int,widths));self.system=system
+    def __init__(self,obs,dft,parameters,widths,system,pivot,*,frozen=None,frozen_branches=None,weak_widths=(96,32),dimension=512):
+        self.obs=obs;self.dft=centered(dft);self.p=np.asarray(parameters,float);self.widths=tuple(map(int,widths));self.system=system
         self.s=self.widths.index(128);self.weak=[self.widths.index(w) for w in weak_widths];self.c=len(widths);self.k=self.c+1
         self.dimension=dimension;self.frozen=frozen or {};self.frozen_branches=frozen_branches or {};self.pivot=pivot
         if pivot.get('kind')!='test' or pivot.get('status')!='complete' or pivot.get('m')!=obs.replica_count:raise ValueError('独立 test 枢轴不匹配')
@@ -408,8 +408,8 @@ class TestJointModel:
         expected_k=4 if system=='aspirin' else 5
         if self.k!=expected_k:raise ValueError('test 私有创新数与独立枢轴的容量集合不符')
         self.observed=certified_observations(obs)
-        self.h2=certified_dot(self.hf,self.hf);self.hv=certified_dot(self.hf,obs.reference,0.,obs.reference_center_error)
-        self.hmean=[certified_dot(self.hf,row,0.,self.observed['mean_error']) for row in self.observed['mean']]
+        self.h2=certified_dot(self.dft,self.dft);self.hv=certified_dot(self.dft,obs.reference,0.,obs.reference_center_error)
+        self.hmean=[certified_dot(self.dft,row,0.,self.observed['mean_error']) for row in self.observed['mean']]
         self.domain=self._domain()
 
     def _domain(self):
@@ -449,16 +449,16 @@ class TestJointModel:
         _matrix_constraints(check,raw-rho.square()/U*rawt,obs['SQ'],'test_projected_covariance')
         for j in range(c):
             check.equal(G[s,j]+rho*lq[j],obs['ell'][j],f'test_reference_mean_{j}')
-            check.equal(a[j]+lh[j],self.hmean[j],f'test_hf_mean_{j}')
+            check.equal(a[j]+lh[j],self.hmean[j],f'test_dft_mean_{j}')
             check.le(G[j,j],obs['Gmax'][j],f'test_signal_norm_{j}')
         check.equal(G[s,s]+rho.square(),U,'test_reference_norm')
-        check.equal(a[s]+rho*th,self.hv,'test_hf_reference')
+        check.equal(a[s]+rho*th,self.hv,'test_dft_reference')
         ref_factor=reference_factor(self.dimension)
         check.le(rho.square(),ref_factor*box['E'],'test_reference_ball')
         if not check.possible:return Evaluation(False,{},reason=check.reason)
         signal=np.empty((c+1,c+1),dtype=object);signal[:c,:c]=G;signal[c,:c]=a;signal[:c,c]=a
         signal[c,c]=self.h2-th.square()-bh.square()
-        check.psd(signal,'test_signal_hf_psd');check.psd(P-outer(q1,q1)-outer(q2,q2),'test_innovation_psd');check.psd(S-T,'test_sample_psd');check.psd(T,'test_coordinate_psd')
+        check.psd(signal,'test_signal_dft_psd');check.psd(P-outer(q1,q1)-outer(q2,q2),'test_innovation_psd');check.psd(S-T,'test_sample_psd');check.psd(T,'test_coordinate_psd')
         gamma=matmul(L,L.T)*(1-rho.square()/(self.dimension*U))
         cH=G[s,s]-self.hv;EH=G[s,s]-2*a[s]+self.h2-cH.square()/U
         outputs={}
@@ -533,7 +533,7 @@ class JointSystems:
             matrix[0,0]=I(float(36000*size),float(36000*size));start=1
             for delta,covariance in design:
                 end=start+len(delta);matrix[0,start:end]=delta;matrix[start:end,0]=delta;matrix[start:end,start:end]=covariance;start=end
-            check.psd(matrix,'joint_HF_design_ellipsoid')
+            check.psd(matrix,'joint_DFT_design_ellipsoid')
         return Evaluation(check.possible,outputs,check.feasible,check.reason)
 
     def solve(self,budget=None,checkpoint=None,identity=None,witnesses=(),point_fits=None,witness_seconds=0.):
@@ -616,7 +616,7 @@ def feasible_witnesses(model, spectral_candidates=(), *, max_seconds=60., max_nf
         else:
             initial['E']=float(model.obs.covariance[model.s,model.s]/3)
             initial['rho']=math.sqrt(max(0.,model.obs.u-model.obs.deducted_gram[model.s,model.s]))
-            for j in range(model.c):initial[f'a_{j}']=float(np.mean(model.obs.mean[j]*model.hf))
+            for j in range(model.c):initial[f'a_{j}']=float(np.mean(model.obs.mean[j]*model.dft))
             initial['th']=0.;initial['bh']=math.sqrt(max(0.,model.h2.mid))*.01
         x=np.array([initial[n] for n in names]);z=np.clip((x[active]-lo[active])/width[active],1e-10,1-1e-10)
         def residual(z):

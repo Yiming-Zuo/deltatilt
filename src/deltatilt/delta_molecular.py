@@ -1,4 +1,3 @@
-"""Physical-run adapter for the same moment estimators used in the D0 development assessment."""
 
 import json
 from pathlib import Path
@@ -11,8 +10,7 @@ from .sampling.rejection import antithetic_pre_bank
 from .runtime import atomic_json, atomic_npz
 
 
-def molecular_reference(workflow, states, diagnostics, *, min_hf_points=None):
-    """Persist independent pilot and cheap sample blocks; label only newly requested prefix points."""
+def molecular_reference(workflow, states, diagnostics, *, min_dft_points=None):
     base = workflow.base
     queries = workflow.queries
     settings = workflow.settings
@@ -157,14 +155,14 @@ def molecular_reference(workflow, states, diagnostics, *, min_hf_points=None):
         return data
 
     def target(block, role, y, lp):
-        path = folder / f"delta-hf-{role}-{block}.npz"
+        path = folder / f"delta-dft-{role}-{block}.npz"
         if not path.exists():
-            _, lf, _ = queries.hf_values(
-                y.reshape(-1, base.dimension), role=f"reference_hf/{role}/{block}"
+            _, lf, _ = queries.dft_values(
+                y.reshape(-1, base.dimension), role=f"reference_dft/{role}/{block}"
             )
-            atomic_npz(path, hf=lf.reshape(len(y), 2) - lp)
+            atomic_npz(path, dft=lf.reshape(len(y), 2) - lp)
         with np.load(path, allow_pickle=False) as z:
-            return z["hf"]
+            return z["dft"]
 
     pilot_n = int(settings.get("reference_pilot", 256))
     M = int(settings["reference_cheap"])
@@ -181,10 +179,9 @@ def molecular_reference(workflow, states, diagnostics, *, min_hf_points=None):
             else np.zeros_like(block["log_pre"])
         )
 
-    prefixes = list(map(int, settings["reference_hf_prefixes"]))
-    # Keep the four-look error allocation even when the main analysis requires the final look.
+    prefixes = list(map(int, settings["reference_dft_prefixes"]))
     if settings.get("reference_decision") == "joint_projected_full":
-        min_hf_points = prefixes[-1]
+        min_dft_points = prefixes[-1]
     nmax = prefixes[-1] // 2
     if nmax > 1024:
         raise ValueError("Unsupported reference cap")
@@ -240,15 +237,15 @@ def molecular_reference(workflow, states, diagnostics, *, min_hf_points=None):
                 "local_pass": local_ok,
             }
         )
-        if local_ok and n >= int(min_hf_points or 0):
+        if local_ok and n >= int(min_dft_points or 0):
             break
     result = {
         "protocol": "paired_delta_v2",
         "status": "ok" if local_ok else "undecided",
         "normalizer_style": normalizer_style,
         "local_ok": local_ok,
-        "planned_hf_prefixes": prefixes,
-        "n_hf": n,
+        "planned_dft_prefixes": prefixes,
+        "n_dft": n,
         "look_history": history,
         "state_names": names,
         "adopted_slots": len(states),
@@ -264,7 +261,6 @@ def molecular_reference(workflow, states, diagnostics, *, min_hf_points=None):
 
 
 def delta_panel(results, config):
-    """Paired group inference with a shared independent reference for each fixed molecule."""
     from scipy.stats import t
     from .physical.paired_delta import panel_ratio
 
@@ -305,7 +301,7 @@ def delta_panel(results, config):
         ):
             reasons.append(mol + "/reference_or_groups")
             if ref.get("protocol") == "paired_delta_v2":
-                todo[mol] = ref.get("n_hf", 0)
+                todo[mol] = ref.get("n_dft", 0)
             continue
         refs.append(rs)
         local_ok = (
@@ -319,16 +315,16 @@ def delta_panel(results, config):
             else rs.get("reference_precision_ok")
         )
         if decision == "joint_projected_full":
-            local_ok = local_ok and ref.get("n_hf") == config["physical"]["reference_hf_prefixes"][-1]
+            local_ok = local_ok and ref.get("n_dft") == config["physical"]["reference_dft_prefixes"][-1]
         if not local_ok:
-            todo[mol] = ref["n_hf"]
+            todo[mol] = ref["n_dft"]
         p = rs["p"]
         F = -config["rt_kcal_mol"] * np.log(p / (1 - p))
         for g, grp in enumerate(item["groups"]):
             if grp.get("group") != g or len(grp.get("production", [])) != B:
                 reasons.append(mol + "/group_order_or_batch_failure")
                 continue
-            for k, method in enumerate(("ss", "mv")):
+            for k, method in enumerate(("ss", "delta")):
                 idx = 2 * g + k
                 if ref["state_names"][idx] != f"g{g}/{method}":
                     reasons.append(mol + "/state_identity")
@@ -381,7 +377,7 @@ def delta_panel(results, config):
                     + selected[0]["n"]
                 )
         if not project and rs["p_halfwidth"] ** 2 > 0.05 * min(mse[:, j, :].mean(1)):
-            todo[mol] = ref["n_hf"]
+            todo[mol] = ref["n_dft"]
     if reasons:
         return {"status": "undecided", "reason": reasons, "needs_reference": todo}
     alpha = 0.025 / 3
@@ -421,7 +417,7 @@ def delta_panel(results, config):
         )
     }
     precision = {}
-    for k, method in enumerate(("ss", "mv")):
+    for k, method in enumerate(("ss", "delta")):
         grad = np.array(
             [2 * (rs["p"] - star_mean[k, j].mean()) for j, rs in enumerate(refs)]
         )
@@ -445,15 +441,13 @@ def delta_panel(results, config):
                 upper_m <= 0.0004 and upper_b <= 0.05 and np.all(upper_h <= 0.15)
             ),
         }
-    # Check whether any end of an independent population interval can reverse the paired MSE direction.
-    # The paired difference is affine in the common p, so the worst rectangle corner is explicit.
     dm = mse[1] - mse[0]
     for j, rs in enumerate(refs):
         slope = 2 * (ep_mean[0, j] - ep_mean[1, j]).mean()
         lo, hi = rs["p_interval"]
         dm[j] += max(slope * (lo - rs["p"]), slope * (hi - rs["p"]))
     if dm.mean() >= 0 and (mse[1] - mse[0]).mean() < 0:
-        todo.update({mol: results[mol]["reference"]["n_hf"] for mol in scoped})
+        todo.update({mol: results[mol]["reference"]["n_dft"] for mol in scoped})
     passed = (
         not todo
         and ratios["risk"]["upper"] < 0.8
@@ -479,7 +473,7 @@ def delta_panel(results, config):
             projection = {"pass": False, "reason": str(exc)}
         if not projection["pass"]:
             if ratios["label"]["upper"] < 1:
-                todo.update({mol: results[mol]["reference"]["n_hf"] for mol in scoped})
+                todo.update({mol: results[mol]["reference"]["n_dft"] for mol in scoped})
             passed = False
     timing = {}
     for field in ("mean_incremental_seconds", "mean_cold_start_seconds"):
@@ -488,7 +482,7 @@ def delta_panel(results, config):
             summary = results[n].get("deployment_costs", {}).get("summaries", {})
             x = [
                 summary.get(method, {}).get("equal_precision", {}).get(field)
-                for method in ("ss", "mv")
+                for method in ("ss", "delta")
             ]
             if any(v is None or v <= 0 for v in x):
                 break

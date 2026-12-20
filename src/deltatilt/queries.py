@@ -11,9 +11,9 @@ from .runtime import RunError, atomic_json
 
 
 class QueryRunner:
-    def __init__(self, domain, sources, hf, control, output_dir, ledger, *, rt=0.59616, chunk_size=64):
+    def __init__(self, domain, sources, dft, control, output_dir, ledger, *, rt=0.59616, chunk_size=64):
         self.domain, self.sources = domain, sources
-        self.hf, self.control = hf, control
+        self.dft, self.control = dft, control
         self.directory, self.ledger = Path(output_dir), ledger
         self.directory.mkdir(parents=True, exist_ok=True)
         self.rt, self.chunk_size = rt, chunk_size
@@ -64,8 +64,8 @@ class QueryRunner:
             atomic_json(identity_path, source_identity)
         anchor = self.directory / "energy_anchor.json"
         self.anchor = json.loads(anchor.read_text(encoding="utf-8")) if anchor.exists() else None
-        self.usage = {"source_points": [0, 0, 0, 0], "hf_requests": 0, "control_requests": 0}
-        self.hf_reports = []
+        self.usage = {"source_points": [0, 0, 0, 0], "dft_requests": 0, "control_requests": 0}
+        self.dft_reports = []
         self.ledger.connection.execute("""CREATE TABLE IF NOT EXISTS source_geometry (
             geometry TEXT PRIMARY KEY, xyz BLOB NOT NULL)""")
         self.ledger.connection.execute("""CREATE TABLE IF NOT EXISTS source_cache (
@@ -237,24 +237,24 @@ class QueryRunner:
                     success=attempt["status"] == "completed", event_id=identifier,
                     details=attempt)
 
-    def hf_values(self, y, *, role, establish_anchor=False, allow_partial=False):
+    def dft_values(self, y, *, role, establish_anchor=False, allow_partial=False):
         y = np.asarray(y, float)
         if not self.domain.valid(y).all():
-            raise RunError("illegal_hf_query", "域外点不可交给HF，也不可替换成新合法点")
+            raise RunError("illegal_dft_query", "域外点不可交给DFT，也不可替换成新合法点")
         if establish_anchor and allow_partial:
-            raise ValueError("首批HF校准不能用缺失标签建立锚点")
-        self.usage["hf_requests"] += len(y)
-        values, report = self._evaluate(self.hf, self.domain.to_cartesian(y), role, "hf", allow_partial=allow_partial)
-        self.hf_reports.append(report)
+            raise ValueError("首批DFT校准不能用缺失标签建立锚点")
+        self.usage["dft_requests"] += len(y)
+        values, report = self._evaluate(self.dft, self.domain.to_cartesian(y), role, "dft", allow_partial=allow_partial)
+        self.dft_reports.append(report)
         if self.anchor is None:
             if not establish_anchor:
                 raise RunError("anchor_missing", "共同能量零点应由首个校准批冻结")
-            self.anchor = {"hf_kcal_mol": float(values[0]), "y": y[0].tolist(),
+            self.anchor = {"dft_kcal_mol": float(values[0]), "y": y[0].tolist(),
                            "source": "first_calibration_query", "role": role}
             atomic_json(self.directory / "energy_anchor.json", self.anchor)
-        log_f = -(values - self.anchor["hf_kcal_mol"]) / self.rt + self.domain.log_jacobian(y)
+        log_f = -(values - self.anchor["dft_kcal_mol"]) / self.rt + self.domain.log_jacobian(y)
         if not allow_partial and not np.isfinite(log_f).all():
-            raise RunError("nonfinite_log_target", "HF目标含非有限值，保留失败而不裁权重")
+            raise RunError("nonfinite_log_target", "DFT目标含非有限值，保留失败而不裁权重")
         return values, log_f, report
 
     def control_values(self, y, *, role):

@@ -76,7 +76,7 @@ def qcschema_input(symbols, xyz, attempt=0, tight=False):
         raise ValueError("SCF 重试超出冻结顺序")
     xyz = np.asarray(xyz, dtype=np.float64)
     if xyz.shape != (len(symbols), 3) or not np.isfinite(xyz).all():
-        raise ValueError("非法 HF 几何")
+        raise ValueError("非法 DFT 几何")
     return {
         "schema_name": "qcschema_input", "schema_version": 1,
         "molecule": {"schema_name": "qcschema_molecule", "schema_version": 2,
@@ -93,16 +93,16 @@ def qcschema_input(symbols, xyz, attempt=0, tight=False):
     }
 
 
-class HFCalculationError(RuntimeError):
+class DFTCalculationError(RuntimeError):
     def __init__(self, report):
         self.report = report
-        super().__init__("域内 HF 失败；失败点与全部尝试已保留，不替换或赋零权重")
+        super().__init__("域内 DFT 失败；失败点与全部尝试已保留，不替换或赋零权重")
 
 
-class HFEnvironmentError(HFCalculationError):
+class DFTEnvironmentError(DFTCalculationError):
     def __init__(self, report):
         self.report = report
-        RuntimeError.__init__(self, "HF 环境或固定配置不可用；停止新计算，不按 SCF 未收敛重复重试")
+        RuntimeError.__init__(self, "DFT 环境或固定配置不可用；停止新计算，不按 SCF 未收敛重复重试")
 
 
 def classify_failure(error_type, message, *, phase="scf"):
@@ -160,7 +160,7 @@ class Psi4Energy:
         request = {"configuration": asdict(self.config), "contracts": contracts}
         _write(folder / "input.json", request)
         started = time.perf_counter()
-        report = {"success": False, "failure_kind": "fatal_environment", "HF_calls": 0}
+        report = {"success": False, "failure_kind": "fatal_environment", "DFT_calls": 0}
         try:
             if self._preflight_backend is not None:
                 report = dict(self._preflight_backend(self.config, contracts, folder))
@@ -175,12 +175,12 @@ class Psi4Energy:
                                         cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
                                         timeout=min(60.0, self.config.timeout_seconds), check=False)
                 report = json.loads(output.read_text()) if output.exists() else {
-                    "success": False, "failure_kind": "fatal_environment", "HF_calls": 0,
+                    "success": False, "failure_kind": "fatal_environment", "DFT_calls": 0,
                     "error": f"环境预检进程退出 {result.returncode}，未返回结构化结果"}
                 report["returncode"] = result.returncode
                 if result.returncode != 0:
                     report["success"] = False
-            if report.get("success") and (report.get("psi4_version") != self.config.version or report.get("HF_calls") != 0):
+            if report.get("success") and (report.get("psi4_version") != self.config.version or report.get("DFT_calls") != 0):
                 raise ValueError("预检版本或零SCF调用合同不符")
         except Exception as error:
             report.update(success=False, failure_kind="fatal_environment", error=f"{type(error).__name__}: {error}")
@@ -189,10 +189,10 @@ class Psi4Energy:
         _write(self.output_dir / "preflight.json", report)
         if not report.get("success"):
             self._fatal.set()
-            self.last_report = {"queries": [], "hf_calls": 0, "executed_calls": 0, "failed_queries": 0,
+            self.last_report = {"queries": [], "dft_calls": 0, "executed_calls": 0, "failed_queries": 0,
                                 "fatal_environment": True, "preflight": report,
                                 "batch_wall_seconds": report["wall_seconds"]}
-            raise HFEnvironmentError(self.last_report)
+            raise DFTEnvironmentError(self.last_report)
         return report
 
     def _query(self, xyz, query_id, retry_failed=False):
@@ -202,7 +202,7 @@ class Psi4Energy:
         folder.mkdir(exist_ok=True)
         request = {"xyz_angstrom": xyz.tolist(), "symbols": self.domain.symbols,
                    "configuration": asdict(self.config), "query_id": query_id,
-                   "hf_contract": [qcschema_input(self.domain.symbols, xyz, attempt, self.config.tight)
+                   "dft_contract": [qcschema_input(self.domain.symbols, xyz, attempt, self.config.tight)
                                    for attempt in range(len(RETRY_OPTIONS))]}
         request_path, result_path = folder / "request.json", folder / "result.json"
         if request_path.exists():
@@ -220,7 +220,7 @@ class Psi4Energy:
             return {**previous, "reused": True}
         if self._fatal.is_set():
             return {"query_id": query_id, "status": "not_started", "energy_kcal_mol": None,
-                    "attempts": [], "hf_calls": 0, "scf_calls": 0, "retries": 0,
+                    "attempts": [], "dft_calls": 0, "scf_calls": 0, "retries": 0,
                     "wall_seconds": 0.0, "cpu_seconds": 0.0, "reused": False,
                     "failure_kind": "fatal_environment", "reason": "earlier_worker_fatal"}
         attempts = []
@@ -244,9 +244,9 @@ class Psi4Energy:
                         break
                     continue
 
-                raise RuntimeError(f"HF 尝试状态不明，检查工作目录后恢复: {attempt_dir}")
+                raise RuntimeError(f"DFT 尝试状态不明，检查工作目录后恢复: {attempt_dir}")
             if input_path.exists() and json.loads(input_path.read_text()) != payload:
-                raise ValueError("恢复时 HF 单点输入变化")
+                raise ValueError("恢复时 DFT 单点输入变化")
             _write(input_path, payload)
             event = {"query_id": query_id, "attempt": number, "status": "running",
                      "threads": self.config.threads, "memory_gib": self.config.memory_gib}
@@ -284,12 +284,12 @@ class Psi4Energy:
         success = bool(attempts and attempts[-1]["status"] == "completed")
         if not attempts:
             return {"query_id": query_id, "status": "not_started", "energy_kcal_mol": None,
-                    "attempts": [], "hf_calls": 0, "scf_calls": 0, "retries": 0,
+                    "attempts": [], "dft_calls": 0, "scf_calls": 0, "retries": 0,
                     "wall_seconds": 0.0, "cpu_seconds": 0.0, "reused": False,
                     "failure_kind": "fatal_environment", "reason": "earlier_worker_fatal"}
         result = {"query_id": query_id, "status": "completed" if success else "failed",
                   "energy_kcal_mol": attempts[-1].get("energy_kcal_mol") if success else None,
-                  "attempts": attempts, "hf_calls": len(attempts), "retries": max(0, len(attempts) - 1),
+                  "attempts": attempts, "dft_calls": len(attempts), "retries": max(0, len(attempts) - 1),
                   "scf_calls": sum(bool(event.get("scf_started", event["status"] == "completed")) for event in attempts),
                   "failure_kind": None if success else (attempts[-1].get("failure_kind", "fatal_environment") if attempts else "fatal_environment"),
                   "wall_seconds": sum(e["wall_seconds"] for e in attempts),
@@ -299,34 +299,34 @@ class Psi4Energy:
 
     def evaluate_with_cost(self, xyz, query_ids=None):
         if self._fatal.is_set():
-            raise HFEnvironmentError(self.last_report or {"queries": [], "hf_calls": 0, "executed_calls": 0,
+            raise DFTEnvironmentError(self.last_report or {"queries": [], "dft_calls": 0, "executed_calls": 0,
                                                           "fatal_environment": True, "preflight": self.preflight_report})
         xyz = np.asarray(xyz, dtype=np.float64).reshape(-1, self.domain.n_atoms, 3)
         if not self.domain.valid_cartesian(xyz).all():
-            raise ValueError("非法几何不调用 HF；域外零目标须由采样器处理")
+            raise ValueError("非法几何不调用 DFT；域外零目标须由采样器处理")
         if query_ids is None:
             query_ids = [f"query-{self._serial+i:09d}" for i in range(len(xyz))]
             self._serial += len(xyz)
         if len(query_ids) != len(xyz) or len(set(query_ids)) != len(query_ids):
-            raise ValueError("每个 HF 样本需要唯一 query_id")
+            raise ValueError("每个 DFT 样本需要唯一 query_id")
         start = time.perf_counter()
         with ThreadPoolExecutor(max_workers=self.config.workers) as pool:
             results = list(pool.map(lambda item: self._query(*item), zip(xyz, query_ids)))
         self.events.extend(event for row in results if not row["reused"] for event in row["attempts"])
-        report = {"queries": results, "hf_calls": sum(r["hf_calls"] for r in results),
-                  "executed_calls": sum(r["hf_calls"] for r in results if not r["reused"]),
+        report = {"queries": results, "dft_calls": sum(r["dft_calls"] for r in results),
+                  "executed_calls": sum(r["dft_calls"] for r in results if not r["reused"]),
                   "failed_queries": sum(r["status"] != "completed" for r in results),
                   "cold_process_seconds": sum(r["wall_seconds"] for r in results),
                   "batch_wall_seconds": time.perf_counter() - start,
                   "cpu_seconds": sum(r["cpu_seconds"] for r in results),
-                  "scf_calls": sum(r.get("scf_calls", r["hf_calls"]) for r in results),
+                  "scf_calls": sum(r.get("scf_calls", r["dft_calls"]) for r in results),
                   "not_started_queries": sum(r["status"] == "not_started" for r in results),
                   "fatal_environment": self._fatal.is_set(), "preflight": self.preflight_report}
         self.last_report = report
         if report["fatal_environment"]:
-            raise HFEnvironmentError(report)
+            raise DFTEnvironmentError(report)
         if report["failed_queries"]:
-            raise HFCalculationError(report)
+            raise DFTCalculationError(report)
         return np.asarray([r["energy_kcal_mol"] for r in results]), report
 
     def evaluate(self, xyz):
@@ -336,7 +336,7 @@ class Psi4Energy:
 def _preflight_worker(args):
     request = json.loads(Path(args.preflight).read_text())
     start = time.perf_counter()
-    result = {"success": False, "HF_calls": 0, "SCF_calls": 0, "failure_kind": "fatal_environment"}
+    result = {"success": False, "DFT_calls": 0, "SCF_calls": 0, "failure_kind": "fatal_environment"}
     try:
         import psi4
         import qcengine

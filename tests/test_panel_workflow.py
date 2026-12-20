@@ -33,7 +33,7 @@ def panel_fixture():
         auxiliary = {}
         groups, costs = [], []
         for group in range(5):
-            for method, mismatch in (("ss", .1), ("mv", .02)):
+            for method, mismatch in (("ss", .1), ("delta", .02)):
                 labels.extend([f"K/g{group}/{method}/0", f"K/g{group}/{method}/1"])
                 values.extend([1+mismatch, 1+mismatch])
                 auxiliary[f"g{group}/{method}"] = {
@@ -42,11 +42,11 @@ def panel_fixture():
                     "128": {"population_mse": _ci(.0002 if method == "ss" else .0001),
                             "free_energy_bias": _ci(0.), "status": "ok"}}
             candidates = {name: {"name": name, "k": 4, "n_star": 128, "status": "ok"}
-                          for name in ("base", "ss", "mv")}
+                          for name in ("base", "ss", "delta")}
             production = []
             for batch in range(4):
                 methods = {}
-                for method in ("ss", "mv"):
+                for method in ("ss", "delta"):
                     endpoints = {}
                     for endpoint, n, perturbation in (("equal_budget", 512, .01 if method == "ss" else .005),
                                                       ("equal_precision", 128, .007 if method == "ss" else .003)):
@@ -60,7 +60,7 @@ def panel_fixture():
                     methods[method] = {"candidate": method, "quota_k": 4, "n_star": 128, "endpoints": endpoints}
                 production.append({"status": "complete", "group": group, "batch": batch, "methods": methods})
             groups.append({"group": group, "candidates": candidates, "production": production,
-                           "decision": {"baseline": "ss", "multiview": "mv", "constant_point_gate": True},
+                           "decision": {"baseline": "ss", "delta": "delta", "constant_point_gate": True},
                            "production_constants": {"point_gate": True}, "calibration_constants": {"point_gate": True}})
         identity = {"domain": {"purpose": "known-operator-fixture", "molecule": molecule},
                     "flow_artifact": {"state_sha256": "known-fixture", "specification": {"dimension": 6}},
@@ -78,12 +78,12 @@ def panel_fixture():
         "risk_bounds": {**scope, "base_risk_upper": .03, "candidate_risk_upper": .04,
                         "validation_error_probability": 0.},
         "functional_bounds": {**scope, "mse512_difference_lower": -.0003, "mse512_difference_upper": .0001,
-                              "mse_star_upper": {"ss": .0003, "mv": .0003},
-                              "bias_signed_upper": {a: np.full((16, 4), .01).tolist() for a in ("ss", "mv")},
-                              "halfwidth_upper": {m: {"ss": .05, "mv": .05} for m in molecules}},
+                              "mse_star_upper": {"ss": .0003, "delta": .0003},
+                              "bias_signed_upper": {a: np.full((16, 4), .01).tolist() for a in ("ss", "delta")},
+                              "halfwidth_upper": {m: {"ss": .05, "delta": .05} for m in molecules}},
         "constant_variance": {m: {a: {**scope, "distances_upper": [0.]*5,
                                         "variances_lower": [.0001]*5, "distance_bound": .000001}
-                                    for a in ("ss", "mv")} for m in molecules},
+                                    for a in ("ss", "delta")} for m in molecules},
         "runtime": {**scope, "baseline_lower_hours": 1., "baseline_upper_hours": [2.]*4,
                     "positive_difference_second_moment_hours2": [0.]*4,
                     "includes_shared_setup": True, "same_hardware": True,
@@ -105,7 +105,7 @@ def test_full_raw_panel_uses_twenty_groups_and_can_pass_with_valid_certificates(
     assert np.isclose(point["ratios"]["equal_precision_cost"], .25)
     assert np.isclose(point["methods"]["ss"]["free_energy_risk"], .4*.59616**2)
     assert np.isclose(point["ratios"]["free_energy_risk"], .2)
-    assert point["fixed_budget_cold_start_hours_point"]["mv"] > point["fixed_budget_cold_start_hours_point"]["ss"]
+    assert point["fixed_budget_cold_start_hours_point"]["delta"] > point["fixed_budget_cold_start_hours_point"]["ss"]
 
 
 def test_point_improvement_without_certificates_never_becomes_formal_pass():
@@ -149,7 +149,7 @@ def test_reverse_bound_can_refute_the_mse_gain_and_changed_binding_blocks_custom
     results, config, certificates = panel_fixture()
     for molecule in results.values():
         for group in range(5):
-            molecule["reference"]["conditional_auxiliary_intervals"][f"g{group}/mv"]["512"]["population_mse"] = _ci(.003)
+            molecule["reference"]["conditional_auxiliary_intervals"][f"g{group}/delta"]["512"]["population_mse"] = _ci(.003)
     certificates["functional_bounds"]["mse512_difference_lower"] = 0.
     certificates["functional_bounds"]["mse512_difference_upper"] = .004
     evaluated = evaluate_panel(results, config, certificates)
@@ -188,19 +188,19 @@ def test_incompatible_second_moment_is_retained_as_an_issue_not_zero_risk():
     results, config, certificates = panel_fixture()
     reference = results["F1"]["reference"]
     for region in (0, 1):
-        index = reference["labels"].index(f"K/g0/mv/{region}")
+        index = reference["labels"].index(f"K/g0/delta/{region}")
         reference["integral_intervals"][index] = _ci(.1)
-    value, reason = _risk_interval(reference, "g0/mv", 4, with_reason=True)
+    value, reason = _risk_interval(reference, "g0/delta", 4, with_reason=True)
     assert value is None and "incompatible_reference_second_moment" in reason
     evaluated = evaluate_panel(results, config, certificates)
     assert evaluated["gates"]["risk_ratio"]["status"] == "undecided"
-    assert "incompatible_reference_second_moment" in evaluated["risk_interval_issues"]["F1/g0/mv"]
+    assert "incompatible_reference_second_moment" in evaluated["risk_interval_issues"]["F1/g0/delta"]
     assert evaluated["reference_joint_consistency"] == "incompatible"
     assert evaluated["gates"]["equal_precision_cost"]["status"] == "undecided"
     for region in (0, 1):
-        index = reference["labels"].index(f"K/g0/mv/{region}")
+        index = reference["labels"].index(f"K/g0/delta/{region}")
         reference["integral_intervals"][index] = {"low": .8, "high": 1.2, "status": "ok"}
-    interval = _risk_interval(reference, "g0/mv", 4)
+    interval = _risk_interval(reference, "g0/delta", 4)
     assert interval[0] == 0 and interval[1] > 0
 
 
@@ -218,7 +218,7 @@ def test_weight_range_compiles_finite_all_state_risk_bounds():
     assert np.all(bounds["base_risk_upper"] >= expected)
 
 
-def test_same_geometry_and_flow_cannot_reuse_another_hf_target_certificate():
+def test_same_geometry_and_flow_cannot_reuse_another_dft_target_certificate():
     results, config, certificates = panel_fixture()
     certificates["input_bindings"]["F1"]["target_identity"]["rt_kcal_mol"] = .5
     evaluated = evaluate_panel(results, config, certificates)
@@ -284,17 +284,17 @@ def test_partial_batch_keeps_healthy_method_and_shorter_complete_endpoint():
     results, config, certificates = panel_fixture()
     batch = results["F1"]["groups"][0]["production"][0]
     batch["status"] = "partially_failed"
-    batch["methods"]["mv"]["endpoints"]["equal_budget"] = {
-        "status": "failed", "reason": "HF_failure_in_study_points_after_frozen_nstar"}
+    batch["methods"]["delta"]["endpoints"]["equal_budget"] = {
+        "status": "failed", "reason": "DFT_failure_in_study_points_after_frozen_nstar"}
     evaluated = evaluate_panel(results, config, certificates)
     by_endpoint = evaluated["point_summary"]["by_endpoint"]
     assert by_endpoint["equal_budget"]["ss"]["status"] == "point_estimates_complete"
-    assert by_endpoint["equal_budget"]["mv"]["status"] == "undecided"
-    assert by_endpoint["equal_budget"]["mv"]["complete_records"] == 79
+    assert by_endpoint["equal_budget"]["delta"]["status"] == "undecided"
+    assert by_endpoint["equal_budget"]["delta"]["complete_records"] == 79
     assert by_endpoint["equal_precision"]["ss"]["status"] == "point_estimates_complete"
-    assert by_endpoint["equal_precision"]["mv"]["status"] == "point_estimates_complete"
+    assert by_endpoint["equal_precision"]["delta"]["status"] == "point_estimates_complete"
     row = next(row for row in evaluated["production_records"]
-               if row["molecule"] == "F1" and row["group"] == row["batch"] == 0 and row["method"] == "mv")
+               if row["molecule"] == "F1" and row["group"] == row["batch"] == 0 and row["method"] == "delta")
     assert row["pstar"] is not None and row.get("p512") is None
     assert row["wall_hours"] is not None and row["budget_wall_hours"] is None
     assert evaluated["status"] == "undecided"
@@ -311,6 +311,6 @@ def test_failed_longer_nstar_does_not_delete_complete_512_points():
     evaluated = evaluate_panel(results, config, certificates)
     assert evaluated["point_summary"]["by_endpoint"]["equal_budget"]["ss"]["status"] == "point_estimates_complete"
     assert evaluated["point_summary"]["by_endpoint"]["equal_precision"]["ss"]["status"] == "undecided"
-    assert evaluated["point_summary"]["by_endpoint"]["equal_precision"]["mv"]["status"] == "point_estimates_complete"
+    assert evaluated["point_summary"]["by_endpoint"]["equal_precision"]["delta"]["status"] == "point_estimates_complete"
     assert evaluated["gates"]["mse512_ratio"]["status"] == "pass"
     assert evaluated["gates"]["equal_precision_cost"]["status"] == "undecided"

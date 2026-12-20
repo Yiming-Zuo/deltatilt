@@ -35,7 +35,7 @@ def nested_control_estimate(g, h, b):
     variance = np.var(first, axis=0, ddof=1)/n
     if M > n:
         variance += coefficient*coefficient*np.var(h[n:], axis=0, ddof=1)/(M-n)
-    return {"estimate": estimate, "variance_estimate": variance, "n_hf": n, "n_cheap": M,
+    return {"estimate": estimate, "variance_estimate": variance, "n_dft": n, "n_cheap": M,
             "conditional_unbiased_at_fixed_sample_sizes": True}
 
 
@@ -79,7 +79,7 @@ def certify_reference(g, h, b, g_ranges, h_ranges, *, total_components, delta=1/
 def reference_integrands(log_f, log_reference_density, region, candidate_log_regional_densities):
     log_f, log_r, region = np.asarray(log_f), np.asarray(log_reference_density), np.asarray(region)
     if log_f.shape != log_r.shape or not np.isfinite(log_f).all() or not np.isfinite(log_r).all():
-        raise ValueError("参考 HF 或真实混合密度失败")
+        raise ValueError("参考 DFT 或真实混合密度失败")
     if not np.isin(region, (0, 1)).all():
         raise ValueError("参考样本必须来自合法域")
     columns, labels = [], []

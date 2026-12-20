@@ -11,7 +11,7 @@
   ],
   "development_molecule": "D0",
   "sources": {},
-  "hf": {
+  "dft": {
     "python": "${PSI4_PYTHON}",
     "workers": 1,
     "threads": 4,
@@ -108,7 +108,7 @@
       3072,
       4096
     ],
-    "reference_hf": 64,
+    "reference_dft": 64,
     "reference_pilot": 16,
     "reference_cheap": 256,
     "reference_mode": "nested_control_variate",
@@ -122,7 +122,7 @@
       "reference_delta": 0.002777777777777778,
       "final_delta": 0.002777777777777778,
       "display_constant_delta": 0.005,
-      "display_hf_delta": 0.045
+      "display_dft_delta": 0.045
     },
     "precision": {
       "population_mse": 0.0004,
@@ -148,7 +148,7 @@
       "equal_energy",
       "stacking"
     ],
-    "energy_measure": "hf_target"
+    "energy_measure": "dft_target"
   },
   "device": "cpu",
   "threads": 1,

@@ -17,7 +17,7 @@ def continuous_partition():
                              {"constant_feature": np.zeros((4, 1, 2))}, "piecewise_constant_continuous_measure")
 
 
-def test_zero_hf_count_cannot_erase_certain_oracle_failure():
+def test_zero_dft_count_cannot_erase_certain_evaluator_failure():
     partition = continuous_partition()
     failure = ProgramFailureCertificate("certain-query-failure", 0, 1., 0.)
     envelope = UniformProgramEnvelope.paper(partition, failure_certificate=failure)
@@ -25,7 +25,7 @@ def test_zero_hf_count_cannot_erase_certain_oracle_failure():
     assert result["status"] == "unresolved"
 
 
-def test_explicit_oracle_failure_is_not_ignored_for_controlled_measure():
+def test_explicit_evaluator_failure_is_not_ignored_for_controlled_measure():
     partition = replace(continuous_partition(), scope="exact_controlled_measure")
     failure = ProgramFailureCertificate("injected-query-failure", 10000, 1., 0.)
     result = UniformProgramEnvelope.paper(partition, failure_certificate=failure).compile()
@@ -43,7 +43,7 @@ def test_continuous_measure_does_not_upgrade_controlled_program_to_paper():
     keys = {"leaf": ("leaf.C", "leaf.O")}
     groups = [group_from_raw_banks(partition, graph, banks, keys, group_id=f"g{i}",
                                   random_stream_ids=(f"g{i}/constant-bank",)) for i in range(5)]
-    failure = ProgramFailureCertificate("total-analytic-oracle", 10000, 0., 0.)
+    failure = ProgramFailureCertificate("total-analytic-evaluator", 10000, 0., 0.)
     envelope = UniformProgramEnvelope(partition, graph, banks, keys, thresholds=(.001,), failure_certificate=failure)
     result = certify_constant_effect(groups, uniform_program=envelope)
     assert result["scope"] == "controlled_verification"
@@ -59,7 +59,7 @@ def test_raw_runtime_adapter_rejects_a_partition_for_another_target(tmp_path):
                                  "target_identity": {"rt_kcal_mol": 1.0}}
     primitive.write_text(json.dumps(payload))
     try:
-        result = prepare_constant_effect_request(run, primitive, "mv")
+        result = prepare_constant_effect_request(run, primitive, "delta")
     except (ValueError, RuntimeError):
         return
     assert result["status"] != "prepared"

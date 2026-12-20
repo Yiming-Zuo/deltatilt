@@ -40,7 +40,7 @@
       ]
     }
   },
-  "hf": {
+  "dft": {
     "python": "${PSI4_PYTHON}",
     "workers": 6,
     "threads": 4,
@@ -131,8 +131,8 @@
       3072,
       4096
     ],
-    "reference_hf": 512,
-    "reference_hf_prefixes": [
+    "reference_dft": 512,
+    "reference_dft_prefixes": [
       512,
       1024,
       1536,
@@ -153,7 +153,7 @@
       "reference_delta": 0.002777777777777778,
       "final_delta": 0.002777777777777778,
       "display_constant_delta": 0.005,
-      "display_hf_delta": 0.045
+      "display_dft_delta": 0.045
     },
     "precision": {
       "population_mse": 0.0004,

@@ -24,10 +24,10 @@ def raw_constant_result_fixture(tmp_path, *, endpoint="equal_budget", controlled
     partition["partition"]["features"] = {}
     partition["input_identity"] = constant_effect_input_identity(run)
     partition["program_failure_certificate"] = {
-        "certificate_id": "known-total-oracle", "maximum_hf_queries": 5000,
-        "per_query_hf_failure_upper": 0., "numerical_failure_upper": 0.}
+        "certificate_id": "known-total-evaluator", "maximum_dft_queries": 5000,
+        "per_query_dft_failure_upper": 0., "numerical_failure_upper": 0.}
     primitive.write_text(json.dumps(partition))
-    prepared = prepare_constant_effect_request(run, primitive, "mv", endpoint=endpoint)
+    prepared = prepare_constant_effect_request(run, primitive, "delta", endpoint=endpoint)
     path = tmp_path / "constant-effect.json"
     computed = run_constant_effect_request(prepared["request_path"], path)
     molecular = {"groups": [{"group": g, "candidates": deepcopy(candidates),
@@ -40,7 +40,7 @@ def raw_constant_result_fixture(tmp_path, *, endpoint="equal_budget", controlled
     return path, computed, molecular, config
 
 
-def consume(fixture, *, method="mv", endpoint="equal_budget"):
+def consume(fixture, *, method="delta", endpoint="equal_budget"):
     path, _, molecular, config = fixture
     return _constant_effect_result(path, molecular, config, "F1", method, endpoint)
 
@@ -56,7 +56,7 @@ def test_raw_computation_is_consumed_without_recomputing_rejection_kernel(tmp_pa
     assert not result["kernel_recomputed"]
 
 
-@pytest.mark.parametrize("method,endpoint", [("ss", "equal_budget"), ("mv", "equal_precision")])
+@pytest.mark.parametrize("method,endpoint", [("ss", "equal_budget"), ("delta", "equal_precision")])
 def test_budget_result_cannot_be_relabelled_as_another_method_or_endpoint(tmp_path, method, endpoint):
     result = consume(raw_constant_result_fixture(tmp_path), method=method, endpoint=endpoint)
     assert result["status"] == "undecided"
@@ -68,7 +68,7 @@ def test_changed_raw_inputs_invalidate_saved_calculation(tmp_path, changed):
     fixture = raw_constant_result_fixture(tmp_path)
     run = tmp_path / "interface-run"
     if changed == "raw_T":
-        path = run / "g0/banks/production_bank-0/certificate/mv-4-6.npy"
+        path = run / "g0/banks/production_bank-0/certificate/delta-4-6.npy"
         values = np.load(path)
         values[0, 0] += .001
         np.save(path, values)
@@ -78,20 +78,20 @@ def test_changed_raw_inputs_invalidate_saved_calculation(tmp_path, changed):
         if changed == "seed":
             values["config"]["config"]["seed"] += 1
         else:
-            values["multiview"] = "ss"
+            values["delta"] = "ss"
         path.write_text(json.dumps(values))
     assert consume(fixture)["reason"] == "constant_effect_raw_inputs_changed_or_unbound"
 
 
 def test_changed_panel_state_cannot_reuse_same_domain_and_flow_result(tmp_path):
     fixture = raw_constant_result_fixture(tmp_path)
-    fixture[2]["groups"][0]["candidates"]["mv"]["alpha"] = [.01]
+    fixture[2]["groups"][0]["candidates"]["delta"]["alpha"] = [.01]
     assert consume(fixture)["reason"] == "constant_effect_frozen_state_mismatch"
 
 
 def test_panel_from_another_bank_run_cannot_reuse_same_candidate_result(tmp_path):
     fixture = raw_constant_result_fixture(tmp_path)
-    fixture[2]["groups"][0]["production_constants"]["certificates"]["mv"]["estimates"][0] += .001
+    fixture[2]["groups"][0]["production_constants"]["certificates"]["delta"]["estimates"][0] += .001
     assert consume(fixture)["reason"] == "constant_effect_panel_and_raw_group_mismatch"
 
 
@@ -134,7 +134,7 @@ def test_exported_distance_arrays_do_not_certify_constant_or_cost_gates():
 
 @pytest.mark.parametrize("as_file", [False, True])
 def test_existing_configuration_field_reaches_constant_result_map(tmp_path, as_file):
-    mapping = {"F1": {"mv": {"equal_budget": "computed.json"}}}
+    mapping = {"F1": {"delta": {"equal_budget": "computed.json"}}}
     if as_file:
         path = tmp_path / "constant-results.json"
         path.write_text(json.dumps(mapping))
@@ -147,9 +147,9 @@ def test_existing_configuration_field_reaches_constant_result_map(tmp_path, as_f
 
 def test_constant_results_keep_their_own_binding_when_other_certificates_are_missing(monkeypatch):
     results, config, _ = panel_fixture()
-    config["physical"]["constant_contribution_certificate"] = {"F1": {"mv": {"equal_budget": "raw-result.json"}}}
+    config["physical"]["constant_contribution_certificate"] = {"F1": {"delta": {"equal_budget": "raw-result.json"}}}
     monkeypatch.setattr("deltatilt.panel_workflow._constant_effect_result",
         lambda record, result, config, molecule, method, endpoint: {"status": "undecided", "record": record})
     output = evaluate_panel(results, config)
     assert output["certificate_binding_missing_or_changed"] == ["F1", "F2", "F3", "F4"]
-    assert output["gates"]["constant_variance_by_endpoint"]["equal_budget"]["F1"]["mv"]["record"] == "raw-result.json"
+    assert output["gates"]["constant_variance_by_endpoint"]["equal_budget"]["F1"]["delta"]["record"] == "raw-result.json"

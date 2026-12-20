@@ -7,7 +7,7 @@ from .calibration import SearchGrid, fit_candidates
 
 
 def zero_differences(candidate):
-    if candidate.variant not in ("mv", "energy", "stacking") or len(candidate.alpha) != 132:
+    if candidate.variant not in ("delta", "energy", "stacking") or len(candidate.alpha) != 132:
         raise ValueError("差分置零需要完整132列冻结候选")
     result = deepcopy(candidate)
     result.name = "differences_zero"
@@ -45,9 +45,9 @@ def objective_controls(data, dictionary, opt_bank, base_mass, selected, *, root=
     for name, variant, measure, search in (
         ("energy", "energy", "q0", matched),
         ("energy_full", "energy", "q0", full),
-        ("energy_target", "energy", "hf_target", matched),
-        ("energy_target_full", "energy", "hf_target", full),
-        ("risk_half", "mv", None, full),
+        ("energy_target", "energy", "dft_target", matched),
+        ("energy_target_full", "energy", "dft_target", full),
+        ("risk_half", "delta", None, full),
     ):
         fitted, audits[name] = fit_candidates(
             data, dictionary, opt_bank, base_mass, variants=(variant,), grid=search,
@@ -81,16 +81,16 @@ def fit_ablations(data, dictionary, opt_bank, base_mass, main_candidates, *, ene
     objective_audit = {}
     if compare_objectives:
         controls, objective_audit = objective_controls(
-            data, dictionary, opt_bank, base_mass, main_candidates["mv"],
+            data, dictionary, opt_bank, base_mass, main_candidates["delta"],
             root=root, risk_estimator=risk_estimator)
         candidates.update(controls)
     elif energy_measure=="q0" and candidates["energy"].status=="ok":
         locked=deepcopy(candidates["energy"])
         locked.name="energy_at_risk_quota"
-        locked.k=main_candidates["mv"].k
+        locked.k=main_candidates["delta"].k
         candidates[locked.name]=locked
     candidates["equal_energy"] = equal["equal_energy"]
-    candidates["differences_zero"] = zero_differences(main_candidates["mv"])
+    candidates["differences_zero"] = zero_differences(main_candidates["delta"])
     return candidates, {"direction_search": audit, "objective_search": objective_audit, "equal_energy_search": equal_audit,
                         "cost_scope": "research_diagnostics_only", "production_arms": 0,
                         "energy_measure": energy_measure,

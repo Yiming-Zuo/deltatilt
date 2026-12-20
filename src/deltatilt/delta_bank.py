@@ -1,4 +1,3 @@
-"""One fixed proposal bank per scientific role, with covariance over complete antithetic pairs."""
 
 import json
 import time
@@ -134,7 +133,7 @@ class DeltaBankManager(BankManager):
             "point_gate": all(c["point_gate"] for c in certs.values()),
             "certificates": certs,
             "looks": [look],
-            "method_stops": dict.fromkeys(("ss", "mv"), 0),
+            "method_stops": dict.fromkeys(("ss", "delta"), 0),
             "controls_seconds": {
                 **dict.fromkeys(names, 0.0),
                 "common_overhead_seconds": 0.0,

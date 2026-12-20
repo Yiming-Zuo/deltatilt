@@ -64,7 +64,7 @@ def run_demo(output_dir, *, config_path=None, resume=False, progress=None):
             setup = previous_setup
     atomic_json(flow_dir / "report.json", setup)
     workflow = PhysicalWorkflow(config, output / "physical", "analytic", system.domain, trainer.flow,
-        system.source_adapters, system.hf, system.source_adapters[3], setup_report=setup,
+        system.source_adapters, system.dft, system.source_adapters[3], setup_report=setup,
         analytic_certificate=system.certificates(), resume=resume, progress=progress)
     physical = workflow.run()
     truth = system.reference()

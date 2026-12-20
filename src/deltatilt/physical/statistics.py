@@ -100,13 +100,6 @@ def _capital_compare(x, a, b, mu, positive, threshold):
 
 
 class _CertifiedBinnedCapitalLower:
-    """Formally certified concave-interpolation lower bound on BM betting capital.
-
-    For constant scalar range [low, high] and mu > low, f_gamma(x) = log(1 - gamma + gamma*(x - low)/(mu - low))
-    is strictly increasing and strictly concave in x on [low, high]. Partitioning [low, high] into B bins
-    [u_k, u_{k+1}] and applying Jensen's inequality with a certified lower bound on sum_{i in k}(x_i - u_k)
-    yields a rigorous 128-bit interval-arithmetic lower bound K_lo(mu) <= K(mu).
-    """
 
     def __init__(self, x, low, high, *, bins=512):
         self.low = float(low)
@@ -118,7 +111,6 @@ class _CertifiedBinnedCapitalLower:
         self.u = u
         idx = np.clip(np.searchsorted(u, x, side="right") - 1, 0, self.bins - 1)
         counts = np.bincount(idx, minlength=self.bins)
-        # Certified downward bound on each x_i - u[k_i] >= 0 and their bin sum (Higham Theorem 4.2)
         d_lo = np.maximum(0.0, np.nextafter(x - u[idx], -np.inf))
         sum_d = np.bincount(idx, weights=d_lo, minlength=self.bins)
         eps = np.finfo(float).eps
@@ -290,7 +282,6 @@ def empirical_bernstein_interval(values, lower, upper, delta=0.05):
                     if np.isfinite(sq_hi).all():
                         ss_f = math.fsum(sq_hi.tolist())
                         if math.isfinite(ss_f):
-                            # Parallel-axis identity: sum (x_i - mean)^2 <= sum (x_i - m_hat)^2 <= sum sq_hi
                             mean = mp.iv.mpf([float(np.nextafter(s, -math.inf)), float(np.nextafter(s, math.inf))]) / n
                             variance = mp.iv.mpf([0.0, float(np.nextafter(ss_f, math.inf))]) / (n - 1)
                             use_fast = True

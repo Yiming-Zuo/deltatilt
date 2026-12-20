@@ -90,7 +90,7 @@ def test_changed_native_flow_cannot_reuse_stored_identity(native_run):
 
 def test_calibration_delta_counts_original_candidates_and_all_scheduled_looks():
     settings = {"looks": [2**i for i in range(18, 23)], "delta": 1/(360*4*5*3*9)}
-    rows = [{"name": name} for name in ("base", "ss", "mv")]
+    rows = [{"name": name} for name in ("base", "ss", "delta")]
     assert calibration_certificate_delta(settings, rows) == settings["delta"] / (3*5)
     with pytest.raises(ValueError, match="原生候选"):
         calibration_certificate_delta(settings, [{"name": "base"}, {"name": "full_l1"}])

@@ -224,7 +224,7 @@ def _save_dataset(output_dir, molecule, numbers, coordinates, energies, forces, 
                     calibration_size=n, pi1=n / size, pi2=n * (n - 1) / (size * (size - 1)),
                     energy_unit="eV", force_unit="eV/angstrom", split_seed=seed,
                     temporal_independence_claim=False,
-                    label_access_order=["几何与 ref/fit 输出", "零 HF 预测冻结", "calibration.npz",
+                    label_access_order=["几何与 ref/fit 输出", "零 DFT 预测冻结", "calibration.npz",
                                         "校准预测冻结", "sealed_labels.npz 与 test 输出", "outer 评价"])
     write_json(output / "manifest.json", manifest)
     return manifest

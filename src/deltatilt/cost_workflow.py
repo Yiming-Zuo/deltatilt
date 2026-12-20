@@ -7,7 +7,7 @@ import sqlite3
 
 import numpy as np
 
-from .config import effective_hf_config
+from .config import effective_dft_config
 from .physical.calibration import Candidate
 from .runtime import atomic_json
 from .molecules import molecule_label
@@ -51,43 +51,43 @@ def schedule_replay(durations, workers):
                 assignments=assignments, basis="reconstructed_fixed_worker_schedule")
 
 
-def hf_report_cost(report, workers, query_ids=None):
+def dft_report_cost(report, workers, query_ids=None):
     if not report or "queries" not in report:
-        return component("hf", None, reason="missing_per_geometry_hf_report")
+        return component("dft", None, reason="missing_per_geometry_dft_report")
     rows = report["queries"]
     by_id = {row["query_id"]: row for row in rows}
     if len(by_id) != len(rows):
-        raise ValueError("HF 报告重复 query_id；重复请求与独立计算必须分开记录")
+        raise ValueError("DFT 报告重复 query_id；重复请求与独立计算必须分开记录")
     wanted = list(by_id) if query_ids is None else list(dict.fromkeys(query_ids))
     if any(key not in by_id for key in wanted):
-        return component("hf", None, reason="prefix_contains_geometry_without_hf_timing")
+        return component("dft", None, reason="prefix_contains_geometry_without_dft_timing")
     if report.get("per_query_time_status") == "allocated_batch_average":
-        return component("hf", None, reason="batch_average_is_not_measured_query_time")
+        return component("dft", None, reason="batch_average_is_not_measured_query_time")
     selected = [by_id[key] for key in wanted]
     if report.get("purpose") == "controlled_engineering_fixture" and report.get("per_query_time_status") != "measured_individually":
-        return component("hf", None, reason="legacy_analytic_report_has_no_individual_timing")
+        return component("dft", None, reason="legacy_analytic_report_has_no_individual_timing")
     durations, failed_attempts, attempts, reused = [], 0, 0, 0
     for row in selected:
         attempt_rows = row.get("attempts", [])
         if attempt_rows:
             duration = sum(_seconds(attempt["wall_seconds"]) for attempt in attempt_rows)
             if not math.isclose(duration, float(row["wall_seconds"]), rel_tol=1e-9, abs_tol=1e-9):
-                raise ValueError("HF 单点总时长与全部重试之和不一致")
+                raise ValueError("DFT 单点总时长与全部重试之和不一致")
             attempts += len(attempt_rows)
             failed_attempts += sum(attempt.get("status") != "completed" for attempt in attempt_rows)
         else:
             duration = _seconds(row.get("wall_seconds"))
             if duration is None:
-                return component("hf", None, reason="missing_query_duration")
+                return component("dft", None, reason="missing_query_duration")
             attempts += 1
             failed_attempts += int(row.get("status") != "completed")
         durations.append(duration)
         reused += int(bool(row.get("reused")))
     if workers is None:
-        return component("hf", None, reason="fixed_worker_count_not_recorded",
+        return component("dft", None, reason="fixed_worker_count_not_recorded",
                          process_seconds=sum(durations), attempts=attempts)
     replay = schedule_replay(durations, workers)
-    return component("hf", replay["seconds"], status="reconstructed", evidence="per_geometry_attempts",
+    return component("dft", replay["seconds"], status="reconstructed", evidence="per_geometry_attempts",
                      workers=workers, unique_geometries=len(selected), requests=len(query_ids) if query_ids is not None else len(rows),
                      process_seconds=sum(durations), attempts=attempts, failed_attempts=failed_attempts,
                      failed_queries=sum(row.get("status") != "completed" for row in selected),
@@ -128,7 +128,7 @@ def _source_adjustment(children):
     return requested - executed, None
 
 
-def stage_cost(events, name, *, source_cache=True, hf_report=None, workers=None):
+def stage_cost(events, name, *, source_cache=True, dft_report=None, workers=None):
     spans = _stage_events(events, name)
     if not spans:
         return component(name, None, reason="stage_span_missing")
@@ -148,21 +148,21 @@ def stage_cost(events, name, *, source_cache=True, hf_report=None, workers=None)
                              observed_attempt_seconds=seconds, failed_attempts=failed,
                              cache_charge_adjustment=adjustment)
         seconds += adjustment
-    hf = None
-    if hf_report is not None:
-        hf = hf_report_cost(hf_report, workers)
-        if hf["seconds"] is None or "batch_wall_seconds" not in hf_report:
-            return component(name, None, reason=hf["reason"] or "hf_batch_time_missing",
-                             observed_attempt_seconds=seconds, failed_attempts=failed, hf=hf)
-        if failed and any(row.get("reused") for row in hf_report.get("queries", [])):
-            return component(name, None, reason="interrupted_hf_stage_cache_ownership_unresolved",
-                             observed_attempt_seconds=seconds, failed_attempts=failed, hf=hf)
-        seconds += hf["seconds"] - _seconds(hf_report["batch_wall_seconds"])
+    dft = None
+    if dft_report is not None:
+        dft = dft_report_cost(dft_report, workers)
+        if dft["seconds"] is None or "batch_wall_seconds" not in dft_report:
+            return component(name, None, reason=dft["reason"] or "dft_batch_time_missing",
+                             observed_attempt_seconds=seconds, failed_attempts=failed, dft=dft)
+        if failed and any(row.get("reused") for row in dft_report.get("queries", [])):
+            return component(name, None, reason="interrupted_dft_stage_cache_ownership_unresolved",
+                             observed_attempt_seconds=seconds, failed_attempts=failed, dft=dft)
+        seconds += dft["seconds"] - _seconds(dft_report["batch_wall_seconds"])
     if seconds < -1e-8:
         raise ValueError("重放替换导致负阶段时长，计时范围不一致")
     return component(name, max(0.0, seconds), status="reconstructed", evidence=[span["id"] for span in spans],
-                     failed_attempts=failed, stage_attempts=len(spans), hf=hf,
-                     scope="stage_span contains children; replaced cached source and HF schedule, not added twice")
+                     failed_attempts=failed, stage_attempts=len(spans), dft=dft,
+                     scope="stage_span contains children; replaced cached source and DFT schedule, not added twice")
 
 
 def bank_cost(bank, candidates, required, method, *, role, plans=None, look_override=None):
@@ -292,7 +292,7 @@ def _validation_cost(decision, method, required):
 
 def _research_summary(events, setup):
     resources = {}
-    source_points, member_points, hf_ids = {}, {}, set()
+    source_points, member_points, dft_ids = {}, {}, set()
     for event in events:
         if event["kind"] == "stage_span":
             continue
@@ -308,13 +308,13 @@ def _research_summary(events, setup):
             points = int(event["details"]["points"])
             source_points[source] = source_points.get(source, 0) + points
             member_points[source] = member_points.get(source, 0) + points * int(event["details"].get("members_per_point", 1))
-        if event["kind"] == "hf" and event["details"].get("query_id"):
-            hf_ids.add(event["details"]["query_id"])
+        if event["kind"] == "dft" and event["details"].get("query_id"):
+            dft_ids.add(event["details"]["query_id"])
     spans = [event for event in events if event["kind"] == "stage_span"]
     return dict(resource_events=resources, recorded_stage_seconds=sum(_seconds(e["wall_seconds"]) for e in spans),
                 stage_attempts=len(spans), failed_stage_attempts=sum(not e["success"] for e in spans),
                 source_points_executed=source_points, source_member_points_executed=member_points,
-                hf_unique_geometry_ids_recorded=len(hf_ids),
+                dft_unique_geometry_ids_recorded=len(dft_ids),
                 setup=setup, stage_spans_include_resource_children=True,
                 interpretation="stage时长与资源子事件分列，二者不相加；共享研究事件不按方法重复计算")
 
@@ -336,8 +336,8 @@ def compile_costs(directory, setup_report=None, settings=None):
         from .physical.reuse import PREFIXES
         endpoints.extend(f"prefix_{size}" for size in PREFIXES)
     molecule = binding.get("molecule", directory.name)
-    hf_cfg = effective_hf_config(config, molecule) if isinstance(config.get("hf"), dict) else {}
-    workers = hf_cfg.get("workers")
+    dft_cfg = effective_dft_config(config, molecule) if isinstance(config.get("dft"), dict) else {}
+    workers = dft_cfg.get("workers")
     if workers is None and config.get("mode") == "controlled_engineering_fixture":
         workers = 1
     events, setup = _ledger(directory), _setup_cost(setup_report)
@@ -357,14 +357,14 @@ def compile_costs(directory, setup_report=None, settings=None):
         query_costs = []
         for role in ("calibration", "validation"):
             metadata = _load(folder / f"{role}.json", {})
-            query_costs.append(stage_cost(events, f"{prefix}-{role}-queries", hf_report=metadata.get("hf"), workers=workers)
-                           if metadata.get("hf") else component(f"{role}_queries", None, reason="query_report_missing"))
+            query_costs.append(stage_cost(events, f"{prefix}-{role}-queries", dft_report=metadata.get("dft"), workers=workers)
+                           if metadata.get("dft") else component(f"{role}_queries", None, reason="query_report_missing"))
         common = [setup, stage_cost(events, f"{prefix}-geometry-boxes", source_cache=False),
                   stage_cost(events, f"{prefix}-infrastructure"), *query_costs]
-        for method in ("ss", "mv"):
-            required = {"base", "ss"} | ({"mv"} if method == "mv" else set())
+        for method in ("ss", "delta"):
+            required = {"base", "ss"} | ({"delta"} if method == "delta" else set())
             timing = search.get("timing_seconds", {})
-            search_keys = ("common", "ss") if method == "ss" else ("common", "ss", "mv")
+            search_keys = ("common", "ss") if method == "ss" else ("common", "ss", "delta")
             search_part = (component("candidate_search", sum(_seconds(timing[key]) for key in search_keys),
                                      evidence="search_audit.timing_seconds", searches=list(search_keys),
                                      fallback_search_paid=True, reused_seconds=search.get("reused_fit_seconds", {}))
@@ -372,7 +372,7 @@ def compile_costs(directory, setup_report=None, settings=None):
                            else component("candidate_search", None, reason="complete_method_search_timing_missing"))
             cal_part = bank_cost(banks["calibration"], candidates, required, method, role="calibration", plans=plans)
             val_part = bank_cost(banks["validation"], candidates, required, method, role="validation")
-            deployed_name = decision.get("baseline" if method == "ss" else "multiview")
+            deployed_name = decision.get("baseline" if method == "ss" else "delta")
             prod_part = bank_cost(banks["production"], candidates, {deployed_name}, method, role="production") if deployed_name else component("production_constants", None, reason="deployed_state_missing")
             fixed = common + [search_part, cal_part, _planning_cost(frozen, required, cal_part.get("selected_look", 0)),
                               val_part, _validation_cost(decision, method, required), prod_part]
@@ -390,14 +390,14 @@ def compile_costs(directory, setup_report=None, settings=None):
                         parts.append(component("production_sampling", sum(_seconds(row["wall_seconds"]) for row in samples),
                                                evidence="actual accepted-prefix proposal traces", region_costs=samples)
                                      if valid_sample_trace else component("production_sampling", None, reason="prefix_sampler_trace_missing_or_wrong_count"))
-                        if observation.get("hf_query_ids") is not None and len(observation["hf_query_ids"]) == observation.get("n"):
-                            hf = hf_report_cost(production.get("hf_report"), observation.get("hf_workers", workers),
-                                                observation["hf_query_ids"])
+                        if observation.get("dft_query_ids") is not None and len(observation["dft_query_ids"]) == observation.get("n"):
+                            dft = dft_report_cost(production.get("dft_report"), observation.get("dft_workers", workers),
+                                                observation["dft_query_ids"])
                         else:
-                            hf = component("hf", None, reason="prefix_hf_identity_missing",
-                                           legacy_replay_seconds=observation.get("hf_schedule_replay_seconds"))
-                        hf["name"] = "production_hf"
-                        parts.append(hf)
+                            dft = component("dft", None, reason="prefix_dft_identity_missing",
+                                           legacy_replay_seconds=observation.get("dft_schedule_replay_seconds"))
+                        dft["name"] = "production_dft"
+                        parts.append(dft)
                         parts.append(component("production_postprocessing", observation.get("postprocess_seconds"),
                                                evidence="actual endpoint density/integral/interval timing",
                                                reason=None if observation.get("postprocess_seconds") is not None else "endpoint_postprocessing_time_missing"))
@@ -430,7 +430,7 @@ def compile_costs(directory, setup_report=None, settings=None):
             row["total_label_count"]=(physical["calibration"]+physical["validation"]+row["n"]
                                       if row.get("n") is not None else None)
     summaries = {}
-    for method in ("ss", "mv"):
+    for method in ("ss", "delta"):
         summaries[method] = {}
         for endpoint in endpoints:
             rows = [r for r in records if r["method"] == method and r["endpoint"] == endpoint]
@@ -445,7 +445,7 @@ def compile_costs(directory, setup_report=None, settings=None):
     result = dict(schema=1, molecule=molecule, molecule_label=molecule_label(molecule), deployments=records, summaries=summaries,
                   research=_research_summary(events, setup),
                   hardware_configuration={"device": config.get("device"), "threads": config.get("threads"),
-                                          "hf": hf_cfg or config.get("hf")},
+                                          "dft": dft_cfg or config.get("dft")},
                   comparability_status="runtime_certificate_required", cost_gate="undecided",
                   cost_gate_reason="完整期望费用比还需覆盖所有可达运行分支的证书以及双方独立物理精度验收")
     if delta:

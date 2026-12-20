@@ -1,9 +1,3 @@
-"""First-order reference projection for a fixed finite molecular panel.
-
-Confidence is split prospectively between a simultaneous region for each molecule's
-reference and the sampling uncertainty of its independent groups. The caller supplies
-the actual adopted states, all production groups and their common reference.
-"""
 
 from itertools import product
 import numpy as np
@@ -20,7 +14,6 @@ def reference_region(ref, n_groups, physical_alpha, n_molecules, looks=4):
     iv = np.asarray(ref["integrals"], float)
     if min(iv[:2]) <= 0 or not np.isfinite(cov).all():
         raise ValueError("Invalid reference moments")
-    # Delta ellipsoid for (log odds, V_SS, V_MV, ...); retaining all dimensions is conservative for identical states.
     radius = np.sqrt(
         chi2.isf(0.1 * physical_alpha / (n_molecules * looks), 1 + 2 * n_groups)
     )
@@ -59,7 +52,6 @@ def paired_group_se(x):
 def projected_panel(
     refs, fixed, selected, free, halfwidth, labels, *, rt=0.59616, alpha=0.025 / 3
 ):
-    """Arrays past 'refs' have axes (arm, molecule, group, batch); labels omit the batch axis."""
     fixed, selected, free, halfwidth, labels = map(
         lambda x: np.asarray(x, float), (fixed, selected, free, halfwidth, labels)
     )
@@ -98,8 +90,6 @@ def projected_panel(
     risk_bound = float(
         np.mean(dmean) + z * np.linalg.norm(se_norms) / (m * np.sqrt(g * (g - 1)))
     )
-    # At the threshold 1, the common p² cancels in the paired MSE difference.
-    # Absolute arm MSE is convex quadratic and group-centered differences are affine in p.
     mse_bound = -np.inf
     absolute = np.zeros(2)
     bias = np.zeros(2)
@@ -121,12 +111,11 @@ def projected_panel(
     hu = hg.mean(2) + zs * np.sqrt(hg.var(2, ddof=1) / g)
     ld = labels[1] - labels[0]
     label_bound = float(ld.mean() + z * paired_group_se(ld))
-    # Nonzero within-batch error variation keeps the MSE denominator positive for every common reference.
     mse_den_floor = np.mean(np.var(fixed[0], axis=(1, 2)))
     signed = {
-        "risk_mv_minus_0.8ss": risk_bound,
-        "mse_mv_minus_ss": mse_bound,
-        "labels_mv_minus_ss": label_bound,
+        "risk_delta_minus_0.8ss": risk_bound,
+        "mse_delta_minus_ss": mse_bound,
+        "labels_delta_minus_ss": label_bound,
     }
     precision = bool(
         np.all(absolute <= 0.0004) and np.all(bias <= 0.05) and np.all(hu <= 0.15)
@@ -151,7 +140,6 @@ def projected_panel(
 
 
 def paired_diagnostic_risk(refs, indices, *, alpha=0.025 / 3, threshold=1.0, looks=4):
-    """Prespecified candidate-risk contrast across paired groups, including their common references."""
     from .paired_delta import panel_ratio
 
     m = len(refs)

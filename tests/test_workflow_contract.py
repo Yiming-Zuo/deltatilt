@@ -38,7 +38,7 @@ def test_paper_allows_declared_importance_fallback():
     (("physical", "minimum_gain"), .20),
     (("physical", "source_order"), ["off24_medium", "off23_medium", "aimnet2_mean", "off23_large"]),
     (("physical", "precision", "population_mse"), .01),
-    (("physical", "inference", "display_hf_delta"), .10),
+    (("physical", "inference", "display_dft_delta"), .10),
     (("physical", "inference", "final_delta"), .05),
     (("physical", "constant_point_tolerance"), .1),
     (("physical", "reference_mode"), "silently_ignored_mode"),

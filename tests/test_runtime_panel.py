@@ -39,7 +39,7 @@ def test_shared_cost_is_paid_by_each_deployment_and_failures_count(tmp_path):
     setup = ledger.record("setup", "flow", 10)
     retry = ledger.record("production", "dft", 2, success=False)
     success = ledger.record("production", "dft", 3)
-    for method in ("ss", "mv"):
+    for method in ("ss", "delta"):
         ledger.charge("F1/g0/b0", method, setup)
         ledger.charge("F1/g0/b0", method, retry, (setup,))
         ledger.charge("F1/g0/b0", method, success, (retry,))
@@ -104,7 +104,7 @@ def test_panel_uses_ratio_of_means_and_mean_times_before_log():
         references[m] = {"p": 0.5, "free_energy": 0}
         for g in range(5):
             for b in range(4):
-                for method in ("ss", "mv"):
+                for method in ("ss", "delta"):
                     rows.append(dict(molecule=m, group=g, batch=b, method=method, status="complete",
                         p512=0.6 if method == "ss" else 0.55, f512=0.1,
                         pstar=0.51, fstar=(-1) ** b * 0.01,
@@ -135,15 +135,15 @@ def test_interrupted_stage_requires_explicit_resume_and_keeps_dependencies(tmp_p
 
 def test_energy_cache_requires_success_and_cost_dependencies_cannot_change(tmp_path):
     ledger = CostLedger(tmp_path / "events.sqlite")
-    failed = ledger.record("hf", "dft", 1., success=False)
-    good = ledger.record("hf", "dft", 2., success=True)
+    failed = ledger.record("dft", "dft", 1., success=False)
+    good = ledger.record("dft", "dft", 2., success=True)
     for event in ("missing", failed):
         with pytest.raises(RunError, match="成功事件"):
-            ledger.save_energy("hf", "geometry", -1., event)
-    ledger.save_energy("hf", "geometry", -1., good)
-    ledger.save_energy("hf", "geometry", -1., good)
+            ledger.save_energy("dft", "geometry", -1., event)
+    ledger.save_energy("dft", "geometry", -1., good)
+    ledger.save_energy("dft", "geometry", -1., good)
     with pytest.raises(RunError, match="不能替换"):
-        ledger.save_energy("hf", "geometry", -2., good)
+        ledger.save_energy("dft", "geometry", -2., good)
     ledger.charge("F1/g1", "ss", failed)
     ledger.charge("F1/g1", "ss", good, (failed,))
     ledger.charge("F1/g1", "ss", good, (failed,))
@@ -201,7 +201,7 @@ def test_unidentified_nstar_keeps_complete_equal_budget_endpoint():
     for m in references:
         for group in range(5):
             for batch in range(4):
-                for method in ("ss", "mv"):
+                for method in ("ss", "delta"):
                     rows.append({"molecule":m, "group":group, "batch":batch, "method":method,
                                  "status":"complete", "p512":.52, "f512":.01, "risk":1.,
                                  "pstar":.51, "fstar":.01, "halfwidth":.1, "wall_hours":1.})

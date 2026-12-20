@@ -73,7 +73,7 @@ class GFN2Energy:
             handle.write(f"{len(xyz)}\nGFN2 reference control; atom order frozen\n")
             for symbol, point in zip(self.symbols, xyz):
                 handle.write(symbol + " " + " ".join(f"{v:.17g}" for v in point) + "\n")
-        command = [self.executable, str(geometry), "--gfn", "2", "--chrg", "0", "--uhf", "0", "--acc", "1.0"]
+        command = [self.executable, str(geometry), "--gfn", "2", "--chrg", "0", "--udft", "0", "--acc", "1.0"]
         env = {**os.environ, **{key:str(self.threads) for key in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","VECLIB_MAXIMUM_THREADS")}}
         record = {"kind":"reference_control", "control":"GFN2-xTB", "query_id":query_id,
                   "status":"failed", "calls":1, "threads":self.threads, "energy_kcal_mol":None,

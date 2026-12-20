@@ -1,34 +1,3 @@
-"""Unified common-reference joint confidence set projection & adaptive stopping controller.
-
-Implements Paper 8 Section 5 frozen scientific adjudication (two-layer boundary per P8-巡检-004):
-- Layer A (Reference-Projection Stability & Stopping Attribution — this module):
-  Projects the single common reference joint confidence set C_ref (controlling error 1/360 across
-  all pre-specified components and all 4 looks 512/1024/1536/2048; total physical family 1/120
-  strictly unchanged) onto fixed-panel and per-group outer intervals with 128-bit outward interval
-  arithmetic and positive denominator lower bounds:
-    1. Paired risk contrast V_mv - 0.8 * V_ss exploiting shared (I_C, I_O) within each molecule
-       and fallback state identity when adopted_mv == adopted_ss (both molecule-level and per-group).
-    2. Paired fixed-budget MSE_512 contrast MV - SS with exact algebraic +p_m^2 cancellation
-       (exact affine worst-case over p_m in [p_lo, p_hi], both molecule-level and per-group).
-    3. Both methods' own n* population MSE (<= 0.0004) and mean absolute free-energy bias
-       (<= 0.05 kcal/mol) checked at worst-case endpoints over C_ref (both molecule-level and per-group).
-  NOTE: Layer A covers ONLY reference uncertainty over C_ref and allocates the next +512 reference
-  batch; it NEVER substitutes for formal independent-group statistical adjudication (Layer B).
-- Layer B (Formal Panel Statistical Adjudication — panel_workflow.evaluate_panel):
-  Feeds Layer A per-group outer intervals over C_ref into formal one-sided independent-group
-  operators (_risk_gate, _linear_gate, _bias_result, halfwidth_gate, constant_variance_gate,
-  paired_cost_gate) carrying the independent 1/360 final AND-gate allocation. Overall panel PASS
-  requires Layer B formal gates to pass; missing all-state bounds remain undecided.
-- Frozen general adaptive stopping controller:
-    * Starts at 512 formal reference points for all 4 molecules.
-    * Standardizes exact worst-case reference-width attribution Delta W_{c,m} / S_c across
-      undecided reference-dependent claims using fixed protocol scales S_c.
-    * Extends ONLY the single extendable molecule with largest standardized contribution
-      (ties broken deterministically by F1 < F2 < F3 < F4).
-    * Handles favorable, refuted (negative stopping without extending refuted claims), and undecided
-      cases with the identical algorithm. NEVER reads, accepts, or encodes target molecule counts.
-- Frozen 4-category U status taxonomy.
-"""
 from __future__ import annotations
 
 import heapq
@@ -43,9 +12,8 @@ from .physical.statistics import _IV_LOCK
 from .runtime import json_value
 
 PAPER_MOLECULES = ("F1", "F2", "F3", "F4")
-METHODS = ("ss", "mv")
+METHODS = ("ss", "delta")
 
-# Frozen thresholds (STRICTLY UNCHANGED)
 FROZEN_THRESHOLDS = {
     "risk_ratio": 0.8,
     "mse512_ratio": 1.0,
@@ -55,7 +23,6 @@ FROZEN_THRESHOLDS = {
     "expected_halfwidth": 0.15,
 }
 
-# Frozen error allocations (STRICTLY UNCHANGED)
 FROZEN_ERROR_ALLOCATION = {
     "constants": 1.0 / 360.0,
     "reference": 1.0 / 360.0,
@@ -67,39 +34,37 @@ REFERENCE_CLAIMS = (
     "risk_ratio",
     "mse512_ratio",
     "population_mse_star_ss",
-    "population_mse_star_mv",
+    "population_mse_star_delta",
     "free_energy_bias_star_ss",
-    "free_energy_bias_star_mv",
+    "free_energy_bias_star_delta",
 )
 
-# Fixed, data-independent protocol standardization scales S_c derived strictly from frozen thresholds
 CLAIM_ATTRIBUTION_SCALES = {
-    "risk_ratio": 0.8 * 512.0 * 0.0004,  # 0.16384: threshold 0.8 * fixed N=512 * MSE threshold 0.0004
-    "mse512_ratio": 0.0004,              # 1.0 * MSE threshold 0.0004
-    "population_mse_star_ss": 0.0004,    # absolute n* population MSE threshold
-    "population_mse_star_mv": 0.0004,    # absolute n* population MSE threshold
-    "free_energy_bias_star_ss": 0.05,    # absolute n* free-energy bias threshold (kcal/mol)
-    "free_energy_bias_star_mv": 0.05,    # absolute n* free-energy bias threshold (kcal/mol)
+    "risk_ratio": 0.8 * 512.0 * 0.0004,
+    "mse512_ratio": 0.0004,
+    "population_mse_star_ss": 0.0004,
+    "population_mse_star_delta": 0.0004,
+    "free_energy_bias_star_ss": 0.05,
+    "free_energy_bias_star_delta": 0.05,
 }
 
-# Explicit 4-category frozen U status taxonomy
 U_DIRECTION_UNDECIDED = "direction_undecided"
-U_TOTAL_HF_FRACTION_UNIDENTIFIABLE = "total_hf_fraction_unidentifiable"
+U_TOTAL_DFT_FRACTION_UNIDENTIFIABLE = "total_dft_fraction_unidentifiable"
 U_VALIDATION_FALLBACK = "validation_fallback"
 U_REFERENCE_OR_PANEL_UNDECIDED = "reference_or_panel_undecided"
 
 U_TAXONOMY = (
     U_DIRECTION_UNDECIDED,
-    U_TOTAL_HF_FRACTION_UNIDENTIFIABLE,
+    U_TOTAL_DFT_FRACTION_UNIDENTIFIABLE,
     U_VALIDATION_FALLBACK,
     U_REFERENCE_OR_PANEL_UNDECIDED,
 )
 
 U_TAXONOMY_DESCRIPTIONS = {
-    U_DIRECTION_UNDECIDED: "预测方向未决（冻结零HF预测区间跨过机制分区边界）",
-    U_TOTAL_HF_FRACTION_UNIDENTIFIABLE: "总误差比例不可识别（方向已判，但总目标误差比例无有效识别区间）",
+    U_DIRECTION_UNDECIDED: "预测方向未决（冻结零DFT预测区间跨过机制分区边界）",
+    U_TOTAL_DFT_FRACTION_UNIDENTIFIABLE: "总误差比例不可识别（方向已判，但总目标误差比例无有效识别区间）",
     U_VALIDATION_FALLBACK: "验证回退（独立验证V未确认增益，回退继承已冻结配额与n*，已付费用照计）",
-    U_REFERENCE_OR_PANEL_UNDECIDED: "参考/面板未能裁决（参考不确定性、缺证书、控制/HF失败或精度未证实）",
+    U_REFERENCE_OR_PANEL_UNDECIDED: "参考/面板未能裁决（参考不确定性、缺证书、控制/DFT失败或精度未证实）",
 }
 
 
@@ -151,7 +116,6 @@ def _iv_nonneg(iv_val):
 
 
 def _extract_reference_box(reference: dict, rt: float) -> dict:
-    """Extract validated (I_C, I_O) intervals and exact outward (p, Delta F) intervals from reference."""
     if not isinstance(reference, dict):
         return {"status": "undecided", "reason": "missing_reference"}
     if reference.get("main_control_failure") is not None:
@@ -218,12 +182,6 @@ def _bb_extrema_2d(
     rel_tol: float = 1e-6,
     abs_tol: float = 1e-11,
 ) -> tuple[float, float]:
-    """Certified 2D branch-and-bound over (I_C, I_O) using 128-bit mpmath.iv.
-
-    Returns (outer_bound, witness_bound):
-      - When maximize=True: outer_bound >= sup f >= witness_bound.
-      - When maximize=False: outer_bound <= inf f <= witness_bound.
-    """
     init_iv = eval_box(mp.iv.mpf(list(box[0])), mp.iv.mpf(list(box[1])))
     init_lo, init_hi = _out_lo(init_iv), _out_hi(init_iv)
     if box[0][0] == box[0][1] and box[1][0] == box[1][1]:
@@ -289,14 +247,6 @@ def paired_risk_contrast_bounds(
     rt: float = 0.59616,
     include_per_group: bool = True,
 ) -> dict:
-    """Certified joint (I_C, I_O) bounds on molecule paired risk contrast V_mv - r * V_ss.
-
-    Exploits:
-    - Shared (I_C, I_O) across SS, MV, and all groups within the molecule.
-    - Structural Cauchy-Schwarz constraint K_{g,a,R} >= I_R^2 (tightening upper I_R bound and
-      detecting incompatible second moments).
-    - Exact fallback identity V_mv - r * V_ss = (1 - r) * V_ss when group_spec['same_state'] is True.
-    """
     box_info = _extract_reference_box(reference, rt)
     if box_info["status"] != "ok":
         return {"status": box_info["status"], "reason": box_info.get("reason")}
@@ -316,54 +266,51 @@ def paired_risk_contrast_bounds(
             for spec in group_specs:
                 g = int(spec["group"])
                 ss_id = spec.get("ss_id", f"g{g}/ss")
-                mv_id = spec.get("mv_id", f"g{g}/mv")
+                delta_id = spec.get("delta_id", f"g{g}/delta")
                 k_ss = int(spec["k_ss"])
-                k_mv = int(spec["k_mv"])
-                if k_ss not in range(1, 8) or k_mv not in range(1, 8):
+                k_delta = int(spec["k_delta"])
+                if k_ss not in range(1, 8) or k_delta not in range(1, 8):
                     return {"status": "undecided", "reason": f"invalid_quota:g{g}"}
-                keys = (f"K/{ss_id}/0", f"K/{ss_id}/1", f"K/{mv_id}/0", f"K/{mv_id}/1")
+                keys = (f"K/{ss_id}/0", f"K/{ss_id}/1", f"K/{delta_id}/0", f"K/{delta_id}/1")
                 if any(k not in index for k in keys):
                     return {"status": "undecided", "reason": f"missing_reference_K:g{g}"}
                 k_bounds = [_pair(raw_intervals[index[k]]) for k in keys]
                 if any(b is None for b in k_bounds):
                     return {"status": "undecided", "reason": f"invalid_reference_K:g{g}"}
-                k_ss_c, k_ss_o, k_mv_c, k_mv_o = k_bounds
-                # Structural Cauchy-Schwarz check: K_R_upper >= I_R_lower^2
+                k_ss_c, k_ss_o, k_delta_c, k_delta_o = k_bounds
                 ic_lo_sq = mp.iv.mpf(i_c[0]) ** 2
                 io_lo_sq = mp.iv.mpf(i_o[0]) ** 2
-                if (mp.iv.mpf(k_ss_c[1]).b < ic_lo_sq.a or mp.iv.mpf(k_mv_c[1]).b < ic_lo_sq.a
-                        or mp.iv.mpf(k_ss_o[1]).b < io_lo_sq.a or mp.iv.mpf(k_mv_o[1]).b < io_lo_sq.a):
+                if (mp.iv.mpf(k_ss_c[1]).b < ic_lo_sq.a or mp.iv.mpf(k_delta_c[1]).b < ic_lo_sq.a
+                        or mp.iv.mpf(k_ss_o[1]).b < io_lo_sq.a or mp.iv.mpf(k_delta_o[1]).b < io_lo_sq.a):
                     return {
                         "status": "incompatible",
                         "reason": f"incompatible_reference_second_moment:g{g}",
                     }
-                # Effective upper bounds on I_C and I_O from K_R >= I_R^2 (outwardly rounded UP)
-                for kc in (k_ss_c[1], k_mv_c[1]):
+                for kc in (k_ss_c[1], k_delta_c[1]):
                     ic_eff_hi = min(ic_eff_hi, _out_hi(mp.iv.sqrt(mp.iv.mpf(kc))))
-                for ko in (k_ss_o[1], k_mv_o[1]):
+                for ko in (k_ss_o[1], k_delta_o[1]):
                     io_eff_hi = min(io_eff_hi, _out_hi(mp.iv.sqrt(mp.iv.mpf(ko))))
 
-                same_state = bool(spec.get("same_state", False)) and (k_ss == k_mv)
-                # Point risks if estimates available
-                v_ss_pt = v_mv_pt = None
+                same_state = bool(spec.get("same_state", False)) and (k_ss == k_delta)
+                v_ss_pt = v_delta_pt = None
                 if estimates is not None:
                     ec, eo = _num(estimates[index["I/0"]]), _num(estimates[index["I/1"]])
                     k_pts = [_num(estimates[index[k]]) for k in keys]
                     if ec is not None and eo is not None and ec > 0 and eo > 0 and all(v is not None for v in k_pts):
                         v_ss_pt = stratified_risk((ec, eo), (k_pts[0], k_pts[1]), k_ss / 8.0)
-                        v_mv_pt = v_ss_pt if same_state else stratified_risk((ec, eo), (k_pts[2], k_pts[3]), k_mv / 8.0)
+                        v_delta_pt = v_ss_pt if same_state else stratified_risk((ec, eo), (k_pts[2], k_pts[3]), k_delta / 8.0)
 
                 parsed_groups.append({
                     "group": g,
                     "lam_ss": mp.iv.mpf(k_ss) / 8,
-                    "lam_mv": mp.iv.mpf(k_mv) / 8,
+                    "lam_delta": mp.iv.mpf(k_delta) / 8,
                     "k_ss_c": k_ss_c,
                     "k_ss_o": k_ss_o,
-                    "k_mv_c": k_mv_c,
-                    "k_mv_o": k_mv_o,
+                    "k_delta_c": k_delta_c,
+                    "k_delta_o": k_delta_o,
                     "same_state": same_state,
                     "v_ss_point": v_ss_pt,
-                    "v_mv_point": v_mv_pt,
+                    "v_delta_point": v_delta_pt,
                 })
 
             if i_c[0] > ic_eff_hi or i_o[0] > io_eff_hi:
@@ -379,24 +326,23 @@ def paired_risk_contrast_bounds(
                 if pg["same_state"]:
                     coeff = mp.iv.mpf(1) - r_val
                     pick_hi = (coeff.a >= 0) if for_upper else (coeff.b < 0)
-                    # If coeff straddles 0 (won't happen for scalar r_val), handle conservatively
                     kc_val = mp.iv.mpf(pg["k_ss_c"][1] if pick_hi else pg["k_ss_c"][0])
                     ko_val = mp.iv.mpf(pg["k_ss_o"][1] if pick_hi else pg["k_ss_o"][0])
                     vc = _iv_nonneg(kc_val - c2)
                     vo = _iv_nonneg(ko_val - o2)
                     return coeff * (o2 * vc / pg["lam_ss"] + c2 * vo / (1 - pg["lam_ss"])) / denom
                 if for_upper:
-                    vc_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_c"][1]) - c2)
-                    vo_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_o"][1]) - o2)
+                    vc_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_c"][1]) - c2)
+                    vo_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_o"][1]) - o2)
                     vc_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_c"][0]) - c2)
                     vo_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_o"][0]) - o2)
                 else:
-                    vc_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_c"][0]) - c2)
-                    vo_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_o"][0]) - o2)
+                    vc_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_c"][0]) - c2)
+                    vo_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_o"][0]) - o2)
                     vc_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_c"][1]) - c2)
                     vo_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_o"][1]) - o2)
-                term_c = vc_mv / pg["lam_mv"] - r_val * vc_ss / pg["lam_ss"]
-                term_o = vo_mv / (1 - pg["lam_mv"]) - r_val * vo_ss / (1 - pg["lam_ss"])
+                term_c = vc_delta / pg["lam_delta"] - r_val * vc_ss / pg["lam_ss"]
+                term_o = vo_delta / (1 - pg["lam_delta"]) - r_val * vo_ss / (1 - pg["lam_ss"])
                 return (o2 * term_c + c2 * term_o) / denom
 
             def _group_ss_iv(pg, ic_iv, io_iv, *, for_upper: bool):
@@ -450,7 +396,6 @@ def paired_risk_contrast_bounds(
             )
             ss_lo = max(0.0, ss_lo)
 
-            # Per-group paired contrasts (also usable in 20-group betting _risk_gate)
             per_group = {}
             if include_per_group:
                 for pg in parsed_groups:
@@ -469,10 +414,10 @@ def paired_risk_contrast_bounds(
                     per_group[pg["group"]] = [g_lo, g_hi]
 
             v_ss_pts = [pg["v_ss_point"] for pg in parsed_groups]
-            v_mv_pts = [pg["v_mv_point"] for pg in parsed_groups]
+            v_delta_pts = [pg["v_delta_point"] for pg in parsed_groups]
             point_ss = float(np.mean(v_ss_pts)) if all(v is not None for v in v_ss_pts) else None
-            point_mv = float(np.mean(v_mv_pts)) if all(v is not None for v in v_mv_pts) else None
-            point_contrast = (point_mv - ratio_threshold * point_ss) if (point_ss is not None and point_mv is not None) else None
+            point_delta = float(np.mean(v_delta_pts)) if all(v is not None for v in v_delta_pts) else None
+            point_contrast = (point_delta - ratio_threshold * point_ss) if (point_ss is not None and point_delta is not None) else None
 
             return {
                 "status": "ok",
@@ -481,7 +426,7 @@ def paired_risk_contrast_bounds(
                 "contrast_point": point_contrast,
                 "ss_interval": [ss_lo, ss_hi],
                 "ss_point": point_ss,
-                "mv_point": point_mv,
+                "delta_point": point_delta,
                 "per_group_contrast": per_group,
                 "effective_I_box": [list(joint_box[0]), list(joint_box[1])],
                 "_parsed_groups": parsed_groups,
@@ -514,17 +459,17 @@ def _eval_molecule_risk_contrast_at_r(mol_risk_info: dict, r_val: float, *, maxi
                         acc += coeff * (o2 * vc / pg["lam_ss"] + c2 * vo / (1 - pg["lam_ss"])) / denom
                     else:
                         if maximize:
-                            vc_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_c"][1]) - c2)
-                            vo_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_o"][1]) - o2)
+                            vc_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_c"][1]) - c2)
+                            vo_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_o"][1]) - o2)
                             vc_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_c"][0]) - c2)
                             vo_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_o"][0]) - o2)
                         else:
-                            vc_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_c"][0]) - c2)
-                            vo_mv = _iv_nonneg(mp.iv.mpf(pg["k_mv_o"][0]) - o2)
+                            vc_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_c"][0]) - c2)
+                            vo_delta = _iv_nonneg(mp.iv.mpf(pg["k_delta_o"][0]) - o2)
                             vc_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_c"][1]) - c2)
                             vo_ss = _iv_nonneg(mp.iv.mpf(pg["k_ss_o"][1]) - o2)
-                        term_c = vc_mv / pg["lam_mv"] - rv * vc_ss / pg["lam_ss"]
-                        term_o = vo_mv / (1 - pg["lam_mv"]) - rv * vo_ss / (1 - pg["lam_ss"])
+                        term_c = vc_delta / pg["lam_delta"] - rv * vc_ss / pg["lam_ss"]
+                        term_o = vo_delta / (1 - pg["lam_delta"]) - rv * vo_ss / (1 - pg["lam_ss"])
                         acc += (o2 * term_c + c2 * term_o) / denom
                 return acc / n_groups
 
@@ -536,22 +481,14 @@ def _eval_molecule_risk_contrast_at_r(mol_risk_info: dict, r_val: float, *, maxi
 
 def paired_mse512_contrast_bounds(
     ss_p512,
-    mv_p512,
+    delta_p512,
     p_interval: tuple[float, float],
     *,
     ratio: float = 1.0,
 ) -> dict:
-    """Exact paired MSE_512 contrast MV - r * SS over common molecule reference p_m in [p_lo, p_hi].
-
-    At r = 1.0, +p_m^2 cancels algebraically:
-        Delta MSE_512(p_m) = mean(p_mv^2 - p_ss^2) - 2 * p_m * (mean(p_mv) - mean(p_ss)),
-    whose exact extrema over [p_lo, p_hi] are attained at the endpoints p_lo and p_hi.
-    For general r != 1.0, evaluates exact quadratic extrema over [p_lo, p_hi].
-    All bounds are computed in 128-bit outward mpmath.iv arithmetic.
-    """
     ss = np.asarray(ss_p512, dtype=float).ravel()
-    mv = np.asarray(mv_p512, dtype=float).ravel()
-    if len(ss) == 0 or len(ss) != len(mv) or not np.isfinite(ss).all() or not np.isfinite(mv).all():
+    delta_arm = np.asarray(delta_p512, dtype=float).ravel()
+    if len(ss) == 0 or len(ss) != len(delta_arm) or not np.isfinite(ss).all() or not np.isfinite(delta_arm).all():
         raise ValueError("MSE_512 配对对比需要非空、等长的有限布居估计数组")
     p_lo, p_hi = float(p_interval[0]), float(p_interval[1])
     if not (0.0 <= p_lo <= p_hi <= 1.0):
@@ -563,14 +500,13 @@ def paired_mse512_contrast_bounds(
             mp.iv.prec = 128
             n = len(ss)
             ss_iv = [mp.iv.mpf(float(v)) for v in ss]
-            mv_iv = [mp.iv.mpf(float(v)) for v in mv]
+            delta_iv = [mp.iv.mpf(float(v)) for v in delta_arm]
             mean_ss = sum(ss_iv, mp.iv.mpf(0)) / n
-            mean_mv = sum(mv_iv, mp.iv.mpf(0)) / n
+            mean_delta = sum(delta_iv, mp.iv.mpf(0)) / n
             sq_ss = sum((v * v for v in ss_iv), mp.iv.mpf(0)) / n
-            sq_mv = sum((v * v for v in mv_iv), mp.iv.mpf(0)) / n
+            sq_delta = sum((v * v for v in delta_iv), mp.iv.mpf(0)) / n
             var_ss = sum(((v - mean_ss) ** 2 for v in ss_iv), mp.iv.mpf(0)) / n
 
-            # Exact denominator bounds for SS MSE_512 over [p_lo, p_hi]
             mean_ss_f = float(np.mean(ss))
             ss_hi_iv_lo = var_ss + (mean_ss - mp.iv.mpf(p_lo)) ** 2
             ss_hi_iv_hi = var_ss + (mean_ss - mp.iv.mpf(p_hi)) ** 2
@@ -582,9 +518,8 @@ def paired_mse512_contrast_bounds(
 
             r_iv = mp.iv.mpf(float(ratio))
             if ratio == 1.0:
-                # Exact affine expression after algebraic +p_m^2 cancellation
-                const_term = sq_mv - sq_ss
-                slope_term = -2 * (mean_mv - mean_ss)
+                const_term = sq_delta - sq_ss
+                slope_term = -2 * (mean_delta - mean_ss)
                 v_lo = const_term + slope_term * mp.iv.mpf(p_lo)
                 v_hi = const_term + slope_term * mp.iv.mpf(p_hi)
                 c_lo = min(_out_lo(v_lo), _out_lo(v_hi))
@@ -593,10 +528,10 @@ def paired_mse512_contrast_bounds(
             else:
                 def _quad(p_val):
                     p_iv = mp.iv.mpf(float(p_val))
-                    return (1 - r_iv) * p_iv * p_iv - 2 * (mean_mv - r_iv * mean_ss) * p_iv + (sq_mv - r_iv * sq_ss)
+                    return (1 - r_iv) * p_iv * p_iv - 2 * (mean_delta - r_iv * mean_ss) * p_iv + (sq_delta - r_iv * sq_ss)
 
                 pts = [p_lo, p_hi]
-                crit = (float(np.mean(mv)) - float(ratio) * mean_ss_f) / (1.0 - float(ratio))
+                crit = (float(np.mean(delta_arm)) - float(ratio) * mean_ss_f) / (1.0 - float(ratio))
                 if p_lo < crit < p_hi:
                     pts.append(float(crit))
                 evals = [_quad(pt) for pt in pts]
@@ -608,7 +543,7 @@ def paired_mse512_contrast_bounds(
                 "contrast_interval": [c_lo, c_hi],
                 "denominator_interval": [denom_lo, denom_hi],
                 "affine_p_squared_cancelled": algebraic_cancellation,
-                "mean_diff_mv_minus_ss": float(np.mean(mv) - mean_ss_f),
+                "mean_diff_delta_minus_ss": float(np.mean(delta_arm) - mean_ss_f),
             }
         finally:
             mp.iv.prec = old
@@ -620,7 +555,6 @@ def nstar_precision_bounds(
     p_interval: tuple[float, float],
     f_interval: tuple[float, float],
 ) -> dict:
-    """Exact worst-case endpoints over C_{ref,m} for n* population MSE and |Delta F bias|."""
     p_arr = np.asarray(p_star, dtype=float).ravel()
     f_arr = np.asarray(f_star, dtype=float).ravel()
     if len(p_arr) == 0 or len(p_arr) != len(f_arr) or not np.isfinite(p_arr).all() or not np.isfinite(f_arr).all():
@@ -639,7 +573,6 @@ def nstar_precision_bounds(
             mean_p = sum(p_iv, mp.iv.mpf(0)) / n
             var_p = sum(((v - mean_p) ** 2 for v in p_iv), mp.iv.mpf(0)) / n
 
-            # Convex quadratic in p: upper attained at endpoints, lower at clipped mean
             mse_at_lo = var_p + (mean_p - mp.iv.mpf(p_lo)) ** 2
             mse_at_hi = var_p + (mean_p - mp.iv.mpf(p_hi)) ** 2
             if float(mean_p.a) <= p_hi and float(mean_p.b) >= p_lo:
@@ -648,7 +581,6 @@ def nstar_precision_bounds(
                 mse_lo = max(0.0, min(_out_lo(mse_at_lo), _out_lo(mse_at_hi)))
             mse_hi = min(1.0, max(_out_hi(mse_at_lo), _out_hi(mse_at_hi)))
 
-            # Absolute free-energy bias |mean(f_star) - F_ref| over F_ref in [f_lo, f_hi]
             mean_f = sum((mp.iv.mpf(float(v)) for v in f_arr), mp.iv.mpf(0)) / n
             d_lo = abs(mean_f - mp.iv.mpf(f_lo))
             d_hi = abs(mean_f - mp.iv.mpf(f_hi))
@@ -676,7 +608,6 @@ def _invert_ratio_bounds(
 ) -> list[float] | None:
     if denom_lower <= 0.0 or not math.isfinite(denom_lower):
         return None
-    # Upper ratio bound: smallest r >= 0 where worst-case upper contrast <= 0
     lo, hi = 0.0, 1.0
     while eval_contrast_upper(hi) > 0.0 and hi < max_r:
         hi *= 2.0
@@ -690,7 +621,6 @@ def _invert_ratio_bounds(
             hi = mid
     r_hi = float(np.nextafter(hi, math.inf))
 
-    # Lower ratio bound: largest r >= 0 where worst-case lower contrast >= 0
     lo, hi = 0.0, max(r_hi, 1.0)
     while eval_contrast_lower(hi) > 0.0 and hi < max_r:
         hi *= 2.0
@@ -714,15 +644,6 @@ def per_group_reference_envelopes(
     *,
     max_risk_boxes: int = 64,
 ) -> dict:
-    """Compute per-group (4 x 5 x 2) outer intervals over C_ref for formal Layer B betting gates.
-
-    Returns exact per-group outer intervals for:
-      - paired_risk_contrast: V_{m,g,mv} - 0.8 * V_{m,g,ss} over shared (I_{C,m}, I_{O,m})
-      - paired_mse512_contrast: exact affine (+p_m^2 cancelled) MSE_512(mv) - MSE_512(ss) per group
-      - ss_mse512: SS MSE_512 interval per group (for positive denominator lower bound)
-      - mse_star: {'ss': (4,5,2), 'mv': (4,5,2)} over p_m in [p_lo, p_hi]
-      - bias_star: {'ss': (4,5,2), 'mv': (4,5,2)} signed free-energy bias mean(F_hat) - Delta F_m over C_ref
-    """
     settings = config.get("physical", {})
     rt = float(config.get("rt_kcal_mol", 0.59616))
     molecules = tuple(item["id"] if isinstance(item, dict) else item for item in config.get("molecules", PAPER_MOLECULES))
@@ -733,10 +654,10 @@ def per_group_reference_envelopes(
     risk_rows = []
     mse512_diff_rows = []
     mse512_ss_rows = []
-    mse_star_rows = {"ss": [], "mv": []}
-    bias_star_rows = {"ss": [], "mv": []}
+    mse_star_rows = {"ss": [], "delta": []}
+    bias_star_rows = {"ss": [], "delta": []}
     risk_ok = mse512_ok = True
-    star_ok = {"ss": True, "mv": True}
+    star_ok = {"ss": True, "delta": True}
     incompatible = False
 
     for m in molecules:
@@ -747,12 +668,11 @@ def per_group_reference_envelopes(
         if box["status"] != "ok":
             risk_ok = False
             mse512_ok = False
-            star_ok["ss"] = star_ok["mv"] = False
+            star_ok["ss"] = star_ok["delta"] = False
             continue
         p_iv = box["p_interval"]
         f_iv = box["F_interval"]
 
-        # Shared (I_C, I_O) per-group paired risk contrasts
         specs = []
         valid_specs = True
         for g in range(groups):
@@ -760,17 +680,17 @@ def per_group_reference_envelopes(
             if grp is None or "decision" not in grp or "candidates" not in grp:
                 valid_specs = False
                 break
-            b_name, mv_name = grp["decision"].get("baseline"), grp["decision"].get("multiview")
-            if b_name not in grp["candidates"] or mv_name not in grp["candidates"]:
+            b_name, delta_name = grp["decision"].get("baseline"), grp["decision"].get("delta")
+            if b_name not in grp["candidates"] or delta_name not in grp["candidates"]:
                 valid_specs = False
                 break
             specs.append({
                 "group": g,
                 "k_ss": int(grp["candidates"][b_name]["k"]),
-                "k_mv": int(grp["candidates"][mv_name]["k"]),
-                "same_state": (b_name == mv_name),
+                "k_delta": int(grp["candidates"][delta_name]["k"]),
+                "same_state": (b_name == delta_name),
                 "ss_id": f"g{g}/ss",
-                "mv_id": f"g{g}/mv",
+                "delta_id": f"g{g}/delta",
             })
         if valid_specs:
             mol_pr = paired_risk_contrast_bounds(
@@ -787,22 +707,20 @@ def per_group_reference_envelopes(
         else:
             risk_ok = False
 
-        # Per-group paired MSE_512 (exact affine +p_m^2 cancellation) & SS denominator
         m_diff_g, m_ss_g = [], []
         for g in range(groups):
             ss_vals = [_num((by_key.get((m, g, b, "ss")) or {}).get("p512")) for b in range(batches)]
-            mv_vals = [_num((by_key.get((m, g, b, "mv")) or {}).get("p512")) for b in range(batches)]
-            if any(v is None for v in ss_vals + mv_vals):
+            delta_vals = [_num((by_key.get((m, g, b, "delta")) or {}).get("p512")) for b in range(batches)]
+            if any(v is None for v in ss_vals + delta_vals):
                 mse512_ok = False
                 break
-            res_g = paired_mse512_contrast_bounds(ss_vals, mv_vals, p_iv, ratio=1.0)
+            res_g = paired_mse512_contrast_bounds(ss_vals, delta_vals, p_iv, ratio=1.0)
             m_diff_g.append(res_g["contrast_interval"])
             m_ss_g.append(res_g["denominator_interval"])
         if len(m_diff_g) == groups:
             mse512_diff_rows.append(m_diff_g)
             mse512_ss_rows.append(m_ss_g)
 
-        # Per-group n* MSE & signed free-energy bias intervals over C_ref
         for method in METHODS:
             g_mse, g_bias = [], []
             for g in range(groups):
@@ -813,7 +731,6 @@ def per_group_reference_envelopes(
                     break
                 nb = nstar_precision_bounds(p_vals, f_vals, p_iv, f_iv)
                 g_mse.append(nb["population_mse_interval"])
-                # Signed group bias mean(f_vals) - F_ref for F_ref in [f_lo, f_hi]
                 with _IV_LOCK:
                     old = mp.iv.prec
                     try:
@@ -871,13 +788,6 @@ def project_joint_reference_claims(
     max_risk_boxes: int = 64,
     compute_ratio_intervals: bool = True,
 ) -> dict:
-    """Project the single common reference joint confidence set C_ref onto all claims.
-
-    Thresholds (0.8, 1.0, 1.0, 0.0004, 0.05, 0.15) and error allocations (1/360, 1/120) are
-    strictly preserved. Returns exact worst-case bounds, positive denominator lower bounds,
-    claim statuses (pass/refuted/undecided/incompatible), exact per-molecule width attribution
-    Delta W_{c,m}, and standardized attribution Delta W_{c,m} / S_c.
-    """
     settings = config.get("physical", {})
     rt = float(config.get("rt_kcal_mol", 0.59616))
     molecules = tuple(item["id"] if isinstance(item, dict) else item for item in config.get("molecules", PAPER_MOLECULES))
@@ -888,15 +798,14 @@ def project_joint_reference_claims(
 
     mol_boxes = {}
     mol_status = {}
-    mol_n_hf = {}
+    mol_n_dft = {}
     for m in molecules:
         ref = (results.get(m) or {}).get("reference") or {}
-        mol_n_hf[m] = int(ref.get("n_hf") or 0)
+        mol_n_dft[m] = int(ref.get("n_dft") or 0)
         box = _extract_reference_box(ref, rt)
         mol_boxes[m] = box
         mol_status[m] = box["status"]
 
-    # Helper to gather complete arrays per molecule/method
     def _gather_endpoint(molecule, method, endpoint_key, field):
         vals = [
             _num(r.get(field))
@@ -911,7 +820,6 @@ def project_joint_reference_claims(
 
     claims = {}
 
-    # 1. Paired risk contrast: V_mv - 0.8 * V_ss over shared (I_C, I_O) within molecule m
     mol_risk_infos = {}
     risk_incompat = False
     risk_missing = []
@@ -926,17 +834,17 @@ def project_joint_reference_claims(
                 break
             dec = grp["decision"]
             cands = grp["candidates"]
-            b_name, mv_name = dec.get("baseline"), dec.get("multiview")
-            if b_name not in cands or mv_name not in cands:
+            b_name, delta_name = dec.get("baseline"), dec.get("delta")
+            if b_name not in cands or delta_name not in cands:
                 valid_specs = False
                 break
             specs.append({
                 "group": g,
                 "k_ss": int(cands[b_name]["k"]),
-                "k_mv": int(cands[mv_name]["k"]),
-                "same_state": (b_name == mv_name),
+                "k_delta": int(cands[delta_name]["k"]),
+                "same_state": (b_name == delta_name),
                 "ss_id": f"g{g}/ss",
-                "mv_id": f"g{g}/mv",
+                "delta_id": f"g{g}/delta",
             })
         if not valid_specs:
             risk_missing.append(m)
@@ -981,11 +889,11 @@ def project_joint_reference_claims(
         d_lo = float(np.mean([per_mol_ss[m][0] for m in molecules]))
         d_hi = float(np.mean([per_mol_ss[m][1] for m in molecules]))
         pts_ss = [mol_risk_infos[m]["ss_point"] for m in molecules]
-        pts_mv = [mol_risk_infos[m]["mv_point"] for m in molecules]
+        pts_delta = [mol_risk_infos[m]["delta_point"] for m in molecules]
         pt_ss = float(np.mean(pts_ss)) if all(v is not None for v in pts_ss) else None
-        pt_mv = float(np.mean(pts_mv)) if all(v is not None for v in pts_mv) else None
-        pt_ratio = (pt_mv / pt_ss) if (pt_mv is not None and pt_ss is not None and pt_ss > 0) else None
-        pt_contrast = (pt_mv - FROZEN_THRESHOLDS["risk_ratio"] * pt_ss) if (pt_mv is not None and pt_ss is not None) else None
+        pt_delta = float(np.mean(pts_delta)) if all(v is not None for v in pts_delta) else None
+        pt_ratio = (pt_delta / pt_ss) if (pt_delta is not None and pt_ss is not None and pt_ss > 0) else None
+        pt_contrast = (pt_delta - FROZEN_THRESHOLDS["risk_ratio"] * pt_ss) if (pt_delta is not None and pt_ss is not None) else None
         ratio_ci = (
             _invert_ratio_bounds(
                 lambda r: float(np.mean([_eval_molecule_risk_contrast_at_r(mol_risk_infos[m], r, maximize=True) for m in molecules])),
@@ -1002,12 +910,11 @@ def project_joint_reference_claims(
             st = "refuted"
         else:
             st = "undecided"
-        # Attribution uses contrast width, or denominator width if contrast is decided while denominator_lower <= 0
         attr_source = per_mol_ss if (st == "undecided" and not pos_denom and (c_hi < 0.0 or c_lo > 0.0)) else per_mol_c
         dw, sa = _claim_attribution_dict(molecules, attr_source, CLAIM_ATTRIBUTION_SCALES["risk_ratio"])
         claims["risk_ratio"] = {
             "status": st,
-            "contrast": "mean_m mean_g (V_mv - 0.8 * V_ss) over shared (I_C, I_O)",
+            "contrast": "mean_m mean_g (V_delta - 0.8 * V_ss) over shared (I_C, I_O)",
             "lower": c_lo,
             "upper": c_hi,
             "point": pt_contrast,
@@ -1027,19 +934,18 @@ def project_joint_reference_claims(
             "u_category": U_REFERENCE_OR_PANEL_UNDECIDED if st == "undecided" else None,
         }
 
-    # 2. Paired fixed-budget MSE_512 contrast MV - SS (exact algebraic +p_m^2 cancellation)
     mse512_per_mol = {}
     mse512_arrays = {}
     mse512_missing = []
     for m in molecules:
         box = mol_boxes[m]
         ss_arr = _gather_endpoint(m, "ss", "equal_budget", "p512")
-        mv_arr = _gather_endpoint(m, "mv", "equal_budget", "p512")
-        if box["status"] != "ok" or ss_arr is None or mv_arr is None:
+        delta_arr = _gather_endpoint(m, "delta", "equal_budget", "p512")
+        if box["status"] != "ok" or ss_arr is None or delta_arr is None:
             mse512_missing.append(m)
             continue
-        mse512_arrays[m] = (ss_arr, mv_arr, box["p_interval"], box["p_point"])
-        mse512_per_mol[m] = paired_mse512_contrast_bounds(ss_arr, mv_arr, box["p_interval"], ratio=1.0)
+        mse512_arrays[m] = (ss_arr, delta_arr, box["p_interval"], box["p_point"])
+        mse512_per_mol[m] = paired_mse512_contrast_bounds(ss_arr, delta_arr, box["p_interval"], ratio=1.0)
 
     if any(mol_status[m] == "incompatible" for m in molecules) and len(mse512_per_mol) != n_mol:
         claims["mse512_ratio"] = {
@@ -1072,11 +978,11 @@ def project_joint_reference_claims(
         pt_ss = float(np.mean([np.mean((mse512_arrays[m][0] - mse512_arrays[m][3]) ** 2) for m in molecules])) if all(
             mse512_arrays[m][3] is not None for m in molecules
         ) else None
-        pt_mv = float(np.mean([np.mean((mse512_arrays[m][1] - mse512_arrays[m][3]) ** 2) for m in molecules])) if all(
+        pt_delta = float(np.mean([np.mean((mse512_arrays[m][1] - mse512_arrays[m][3]) ** 2) for m in molecules])) if all(
             mse512_arrays[m][3] is not None for m in molecules
         ) else None
-        pt_ratio = (pt_mv / pt_ss) if (pt_mv is not None and pt_ss is not None and pt_ss > 0) else None
-        pt_contrast = (pt_mv - pt_ss) if (pt_mv is not None and pt_ss is not None) else None
+        pt_ratio = (pt_delta / pt_ss) if (pt_delta is not None and pt_ss is not None and pt_ss > 0) else None
+        pt_contrast = (pt_delta - pt_ss) if (pt_delta is not None and pt_ss is not None) else None
 
         ratio_ci = (
             _invert_ratio_bounds(
@@ -1104,7 +1010,7 @@ def project_joint_reference_claims(
         dw, sa = _claim_attribution_dict(molecules, attr_source, CLAIM_ATTRIBUTION_SCALES["mse512_ratio"])
         claims["mse512_ratio"] = {
             "status": st,
-            "contrast": "mean_m (MSE_512_mv - MSE_512_ss) with exact affine +p_m^2 cancellation",
+            "contrast": "mean_m (MSE_512_delta - MSE_512_ss) with exact affine +p_m^2 cancellation",
             "affine_p_squared_cancelled": True,
             "lower": c_lo,
             "upper": c_hi,
@@ -1125,7 +1031,6 @@ def project_joint_reference_claims(
             "u_category": U_REFERENCE_OR_PANEL_UNDECIDED if st == "undecided" else None,
         }
 
-    # 3 & 4. Both methods' own n* population MSE (<= 0.0004) and mean absolute free-energy bias (<= 0.05)
     for method in METHODS:
         mse_key = f"population_mse_star_{method}"
         bias_key = f"free_energy_bias_star_{method}"
@@ -1205,7 +1110,6 @@ def project_joint_reference_claims(
                 "u_category": U_REFERENCE_OR_PANEL_UNDECIDED if b_st == "undecided" else None,
             }
 
-    # 5. Expected single-deployment 95% halfwidth (independent of C_ref)
     hw_summary = {}
     hw_all_pass = True
     for m in molecules:
@@ -1240,9 +1144,9 @@ def project_joint_reference_claims(
             claims[k]["status"] == "pass"
             for k in (
                 "population_mse_star_ss",
-                "population_mse_star_mv",
+                "population_mse_star_delta",
                 "free_energy_bias_star_ss",
-                "free_energy_bias_star_mv",
+                "free_energy_bias_star_delta",
             )
         )
         and hw_all_pass
@@ -1271,7 +1175,7 @@ def project_joint_reference_claims(
         "substitutes_for_formal_panel_adjudication": False,
         "formal_panel_status": "requires_formal_panel_gates",
         "molecules": list(molecules),
-        "n_hf": mol_n_hf,
+        "n_dft": mol_n_dft,
         "molecule_reference_status": mol_status,
         "reference_compatible": reference_compatible,
         "reference_intervals": {
@@ -1333,22 +1237,11 @@ def select_next_reference_extension(
     projection: dict,
     config: dict,
 ) -> dict:
-    """Frozen Section 5 bullet 3 general adaptive stopping & single-molecule allocation controller.
-
-    - Inspects undecided reference-dependent claims in `projection['claims']`.
-    - Claims already 'pass' or 'refuted' (by opposite bound) are decided and contribute zero attribution
-      (explicit negative stopping: never extends a refuted claim).
-    - Computes exact standardized worst-case reference-width attribution sum_{c undecided} Delta W_{c,m} / S_c.
-    - Allocates the next prefix (+512) to the SINGLE extendable molecule (n_m < max_prefix, no fatal
-      certificate/control/incompatibility error) with the largest positive standardized contribution.
-    - Deterministic tie-breaking by canonical order F1 < F2 < F3 < F4.
-    - NEVER reads, accepts, or encodes target molecule budgets.
-    """
     settings = config.get("physical", {})
-    raw_prefixes = settings.get("reference_hf_prefixes")
-    prefixes = [int(x) for x in raw_prefixes] if raw_prefixes is not None else [int(settings.get("reference_hf", 512))]
+    raw_prefixes = settings.get("reference_dft_prefixes")
+    prefixes = [int(x) for x in raw_prefixes] if raw_prefixes is not None else [int(settings.get("reference_dft", 512))]
     if not prefixes or any(b <= a for a, b in zip(prefixes, prefixes[1:])):
-        raise ValueError("reference_hf_prefixes 必须为严格递增正整数序列")
+        raise ValueError("reference_dft_prefixes 必须为严格递增正整数序列")
     max_prefix = prefixes[-1]
 
     molecules = tuple(
@@ -1359,7 +1252,7 @@ def select_next_reference_extension(
 
     claims = projection.get("claims") or {}
     mol_proj_status = projection.get("molecule_reference_status") or {}
-    current_n = {m: int(((results.get(m) or {}).get("reference") or {}).get("n_hf") or 0) for m in molecules}
+    current_n = {m: int(((results.get(m) or {}).get("reference") or {}).get("n_dft") or 0) for m in molecules}
     fatal_reasons = {
         m: _molecule_fatal_reason((results.get(m) or {}).get("reference"), mol_proj_status.get(m))
         for m in molecules
@@ -1398,7 +1291,6 @@ def select_next_reference_extension(
         "extendable_molecules": extendable,
     }
 
-    # Stopping rule 1: No undecided reference-dependent claims remain (PASS, REFUTED, or INCOMPATIBLE)
     if not undecided_claims:
         if incompatible_claims or any(v == "incompatible_reference_set" for v in fatal_reasons.values()):
             return json_value({
@@ -1430,7 +1322,6 @@ def select_next_reference_extension(
             "u_category": None,
         })
 
-    # Stopping rule 2: Find extendable molecules with strictly positive standardized attribution
     positive_extendable = [m for m in extendable if molecule_scores[m] > 0.0]
     if not positive_extendable:
         any_positive_at_cap = any(
@@ -1452,7 +1343,6 @@ def select_next_reference_extension(
             "u_category": U_REFERENCE_OR_PANEL_UNDECIDED,
         })
 
-    # Allocation: single extendable molecule with largest standardized attribution; ties broken F1 < F2 < F3 < F4
     selected = max(positive_extendable, key=lambda m: (molecule_scores[m], -canonical_rank[m]))
     next_n = next(p for p in prefixes if p > current_n[selected])
     return json_value({
@@ -1477,14 +1367,8 @@ def run_adaptive_reference_stopping(
     cost_gate: dict | None = None,
     max_risk_boxes: int = 64,
 ) -> dict:
-    """Execute the complete frozen 4-look adaptive reference stopping loop.
-
-    Starts all 4 molecules at prefixes[0] (512), evaluates the unified joint confidence set
-    projection at each step, and calls `reference_loader(molecule, next_n)` for ONLY the single
-    molecule chosen by `select_next_reference_extension` until stopping.
-    """
     settings = config.get("physical", {})
-    raw_prefixes = settings.get("reference_hf_prefixes", [512, 1024, 1536, 2048])
+    raw_prefixes = settings.get("reference_dft_prefixes", [512, 1024, 1536, 2048])
     prefixes = [int(x) for x in raw_prefixes]
     molecules = tuple(
         item["id"] if isinstance(item, dict) else item
@@ -1522,7 +1406,7 @@ def run_adaptive_reference_stopping(
             )
         trace.append({
             "step": step,
-            "n_hf": dict(current_n),
+            "n_dft": dict(current_n),
             "reference_claims_status": projection["reference_claims_status"],
             "precision_confirmed_on_C_ref": projection["precision_confirmed_on_C_ref"],
             "reference_intervals": projection["reference_intervals"],
@@ -1543,7 +1427,7 @@ def run_adaptive_reference_stopping(
             return json_value({
                 "scope": "reference_stopping_allocation_only",
                 "substitutes_for_formal_panel_adjudication": False,
-                "final_n_hf": dict(current_n),
+                "final_n_dft": dict(current_n),
                 "total_formal_reference_points": int(sum(current_n.values())),
                 "steps": len(trace),
                 "decision_status": decision["decision_status"],

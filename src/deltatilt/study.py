@@ -1,4 +1,3 @@
-"""Offline JCTC analyses. Each command reads only the banks needed at its disclosure time."""
 
 import argparse
 import json
@@ -131,9 +130,9 @@ def group_stage(stage, folder, prior=None, grid=None):
         return result
     if stage == "joint":
         fits, _ = fit_candidates(
-            cal, dictionary, opt, masses, grid=grid, variants=("mv",), risk_estimator="second_moment"
+            cal, dictionary, opt, masses, grid=grid, variants=("delta",), risk_estimator="second_moment"
         )
-        candidate = fits["mv"]
+        candidate = fits["delta"]
         if candidate.status != "ok":
             raise ValueError("Joint fit unresolved")
         models = predictions(folder / "optimization-models.npz", legal.sample_ids)
@@ -167,8 +166,8 @@ def group_stage(stage, folder, prior=None, grid=None):
         selected = {key: j0[row["choice"]] for key, row in prior["t0"].items()}
         joint = None
         if "joint" in prior:
-            mv = Candidate.from_dict(prior["joint"]["candidate"])
-            joint = forecasts.joint_gain(mv, dictionary, val, val.log_f - val.log_pre, norm)
+            delta_arm = Candidate.from_dict(prior["joint"]["candidate"])
+            joint = forecasts.joint_gain(delta_arm, dictionary, val, val.log_f - val.log_pre, norm)
         return dict(
             t0=j0,
             t1=j1,
@@ -183,7 +182,7 @@ def group_stage(stage, folder, prior=None, grid=None):
         raise ValueError("Diagnostic and validation streams overlap")
     fits = group.get("diagnostics", {}).get("candidates", {})
     if fits:
-        fits = {key: Candidate.from_dict(fits[key]) for key in ("same_family", "cross_family", "mv")}
+        fits = {key: Candidate.from_dict(fits[key]) for key in ("same_family", "cross_family", "delta")}
     risks = forecasts.refit_risks(deployed, dictionary, cal, opt, masses, diag, grid=grid, fits=fits)
     p = prior["reference"]["reference_result"]["p"]
     output = {key: value * (p * (1 - p)) ** 2 for key, value in risks.items()}
@@ -193,7 +192,6 @@ def group_stage(stage, folder, prior=None, grid=None):
 
 
 def panel_summary(root):
-    """Pool raw numerator and denominator values before forming panel ratios."""
 
     def read(g, key):
         return json.loads((g / f"{key}.json").read_text())
@@ -217,8 +215,8 @@ def panel_summary(root):
         )
     v1 = np.asarray([r["validate"]["t1"] for r in rows])
     signed = np.asarray([r["validate"]["signed"] for r in rows])
-    t2 = {k: sum(r["t2"][k] for r in rows) for k in ("baseline", "same_family", "cross_family", "mv")}
-    gain = t2["baseline"] - t2["mv"]
+    t2 = {k: sum(r["t2"][k] for r in rows) for k in ("baseline", "same_family", "cross_family", "delta")}
+    gain = t2["baseline"] - t2["delta"]
     objectives = [r["t2"]["objectives"] for r in rows if "objectives" in r["t2"]]
     objective_ratios = {}
     if objectives:

@@ -437,13 +437,6 @@ def verify_calibration_contract_run_binding(
     molecule: str,
     expected_menu: Sequence[int],
 ) -> tuple[bool, str | None]:
-    """Fail-closed check that Route B calibration_contract covers actual run calibration config (P8-巡检-012).
-
-    Verifies molecule, calibration_n, menu, bank_prefixes, AND requires actual effective `l1_radius`
-    and `quota_numerators` to be explicitly present in `phys_cfg` and covered by `calibration_contract`
-    (`cert_l1 >= run_l1` and `run_quotas | {4} <= cert_quotas`). Missing fields or narrower certificates
-    are strictly rejected.
-    """
     if not isinstance(calibration_contract, Mapping) or not isinstance(phys_cfg, Mapping):
         return False, "constant_effect_calibration_contract_mismatch"
     if str(calibration_contract.get("molecule")) != str(molecule):
@@ -459,7 +452,6 @@ def verify_calibration_contract_run_binding(
     except (KeyError, TypeError, ValueError):
         return False, "constant_effect_calibration_contract_mismatch"
 
-    # Mandatory P8-巡检-012 binding: run config MUST explicitly declare l1_radius & quota_numerators
     if "l1_radius" not in phys_cfg or "quota_numerators" not in phys_cfg:
         return False, "run_calibration_branch_config_missing_l1_or_quotas"
     raw_run_l1 = phys_cfg.get("l1_radius")
@@ -480,7 +472,6 @@ def verify_calibration_contract_run_binding(
             or any(k not in range(1, 8) for k in cert_quotas)):
         return False, "constant_effect_calibration_contract_mismatch"
 
-    # Certificate MUST cover the full effective radius & all allowed quotas (including base fallback k=4)
     required_quotas = run_quotas | {4}
     if Fraction.from_float(cert_l1) < Fraction.from_float(run_l1) or not required_quotas.issubset(cert_quotas):
         return False, "calibration_contract_narrower_than_run_config"
@@ -494,13 +485,6 @@ def verify_equal_precision_totality(
     menu: Sequence[int],
     rt: float,
 ) -> dict:
-    """Formal Route B totality proof for plan_sample_size across ALL reachable (C, alpha, k) (P8-作者裁决-001).
-
-    Uses 128-bit outward interval arithmetic with Kantorovich's second-moment ratio bound and
-    Popoviciu's sample-variance bound over both fold-size (calibration_n//8) and full-region
-    (calibration_n//2) calls to verify zero reachable `no_nstar`, `planning_moment_incompatible`,
-    or `constant_precision_unresolved` branches.
-    """
     if partition.scope != "certified_continuous_partition":
         return {"status": "unresolved", "reason": "totality_requires_certified_continuous_partition"}
     if not isinstance(calibration_contract, Mapping):
@@ -550,7 +534,6 @@ def verify_equal_precision_totality(
     if log_v_bounds.shape != (2, 2) or not np.isfinite(log_v_bounds).all() or np.any(log_v_bounds[:, 0] > log_v_bounds[:, 1]):
         return {"status": "unresolved", "reason": "calibration_contract_invalid_log_v_bounds"}
 
-    # Cross-check partition cells against declared log_v_bounds
     for R in (0, 1):
         cells_r = (partition.region == R) & (partition.probability[:, 1] > 0)
         if not np.any(cells_r):
@@ -599,11 +582,9 @@ def verify_equal_precision_totality(
                     y_hi_2 = t_hi * u_hi * u_hi - 2 * r_lo_iv * u_hi
                     y_hi_b = max(y_hi_1.b, y_hi_2.b)
 
-                    # Minimum of convex quadratic t_lo * u^2 - 2 * r_hi * u on [u_lo, u_hi]
                     y_lo_1 = t_lo * u_lo * u_lo - 2 * r_hi_iv * u_lo
                     y_lo_2 = t_lo * u_hi * u_hi - 2 * r_hi_iv * u_hi
                     u_star = r_hi_iv / t_lo
-                    # Conservative clamp of u_star into [u_lo.a, u_hi.b]
                     u_lo_f = float(np.nextafter(float(u_lo.a), -math.inf))
                     u_hi_f = float(np.nextafter(float(u_hi.b), math.inf))
                     us_lo = max(u_lo_f, min(u_hi_f, float(np.nextafter(float(u_star.a), -math.inf))))
@@ -612,7 +593,6 @@ def verify_equal_precision_totality(
                     y_lo_3 = t_lo * u_star_c * u_star_c - 2 * r_hi_iv * u_star_c
                     y_lo_a = min(y_lo_1.a, y_lo_2.a, y_lo_3.a)
 
-                    # Exact outward difference y_hi_b - y_lo_a in 128-bit mp.iv
                     spread_iv = mp.iv.mpf(y_hi_b) - mp.iv.mpf(y_lo_a)
                     spread_hi = mp.iv.mpf([0.0, max(0.0, float(np.nextafter(float(spread_iv.b), math.inf)))])
                     ratio_m = r_hi_iv + plan_z * spread_hi / (2 * mp.iv.sqrt(m - 1))
@@ -932,20 +912,20 @@ class ConstantEffectGroup:
 class ProgramFailureCertificate:
 
     certificate_id: str
-    maximum_hf_queries: int
-    per_query_hf_failure_upper: float
+    maximum_dft_queries: int
+    per_query_dft_failure_upper: float
     numerical_failure_upper: float
     scalar_failure_fallback: float | None = None
 
     def probability_upper(self):
-        if (not self.certificate_id or not isinstance(self.maximum_hf_queries,(int,np.integer))
-            or isinstance(self.maximum_hf_queries,bool) or self.maximum_hf_queries < 0):
-            raise ValueError("故障证书须标明来源及完整图HF次数上界")
-        if not all(math.isfinite(p) and 0 <= p <= 1 for p in (self.per_query_hf_failure_upper,self.numerical_failure_upper)):
+        if (not self.certificate_id or not isinstance(self.maximum_dft_queries,(int,np.integer))
+            or isinstance(self.maximum_dft_queries,bool) or self.maximum_dft_queries < 0):
+            raise ValueError("故障证书须标明来源及完整图DFT次数上界")
+        if not all(math.isfinite(p) and 0 <= p <= 1 for p in (self.per_query_dft_failure_upper,self.numerical_failure_upper)):
             raise ValueError("故障概率界无效")
-        if self.per_query_hf_failure_upper==0 and self.numerical_failure_upper==0:
+        if self.per_query_dft_failure_upper==0 and self.numerical_failure_upper==0:
             return 0.
-        value=I(float(self.maximum_hf_queries),float(self.maximum_hf_queries))*self.per_query_hf_failure_upper+self.numerical_failure_upper
+        value=I(float(self.maximum_dft_queries),float(self.maximum_dft_queries))*self.per_query_dft_failure_upper+self.numerical_failure_upper
         return min(1.,value.hi)
 
 
@@ -964,7 +944,7 @@ class UniformProgramEnvelope:
     max_proposals: int | None = None
     scalar_failure_fallback: float | None = None
     failure_certificate: ProgramFailureCertificate | None = None
-    hf_queries_before_production: int = 768
+    dft_queries_before_production: int = 768
     endpoint: str = "equal_budget"
     maximum_production_queries: int = 4096
     reachability_run_dir: str | None = None
@@ -978,14 +958,14 @@ class UniformProgramEnvelope:
     @classmethod
     def paper(cls, partition, *, menu=(128,192,256,384,512,768,1024,1536,2048,3072,4096),
               max_proposals=None, scalar_failure_fallback=None, failure_certificate=None,
-              endpoint="equal_budget",maximum_production_queries=4096,hf_queries_before_production=768,
+              endpoint="equal_budget",maximum_production_queries=4096,dft_queries_before_production=768,
               reachability_run_dir=None,reachability_uniform_tree=None,
               calibration_contract=None, bound_run_calibration_config=None,
               layered_bank_thresholds=None, layered_bank_specs=None):
         return cls(partition=partition, menu=tuple(menu), max_proposals=max_proposals,
                    scalar_failure_fallback=scalar_failure_fallback, failure_certificate=failure_certificate,
                    endpoint=endpoint,maximum_production_queries=maximum_production_queries,
-                   hf_queries_before_production=hf_queries_before_production,
+                   dft_queries_before_production=dft_queries_before_production,
                    reachability_run_dir=reachability_run_dir,reachability_uniform_tree=reachability_uniform_tree,
                    calibration_contract=calibration_contract,
                    bound_run_calibration_config=bound_run_calibration_config,
@@ -1114,18 +1094,18 @@ class UniformProgramEnvelope:
         failure = 0.
         if self.partition.scope != "exact_controlled_measure" or self.failure_certificate is not None:
             if self.failure_certificate is None:
-                return {"status":"unresolved", "reason":"missing_full_program_HF_and_numerical_failure_definition"}
+                return {"status":"unresolved", "reason":"missing_full_program_DFT_and_numerical_failure_definition"}
             failure = self.failure_certificate.probability_upper()
             maximum_production = max(self.menu) if self.graph is None else max(state.n_star for state in self.graph.terminals.values())
-            required = self.hf_queries_before_production+max(self.maximum_production_queries,512,maximum_production)
-            if self.hf_queries_before_production < 0 or self.failure_certificate.maximum_hf_queries < required:
-                return {"status":"unresolved", "reason":"oracle_failure_certificate_does_not_cover_full_query_graph",
+            required = self.dft_queries_before_production+max(self.maximum_production_queries,512,maximum_production)
+            if self.dft_queries_before_production < 0 or self.failure_certificate.maximum_dft_queries < required:
+                return {"status":"unresolved", "reason":"evaluator_failure_certificate_does_not_cover_full_query_graph",
                         "required_query_bound":required}
             if failure > 0 and self.failure_certificate.scalar_failure_fallback is None:
-                return {"status":"unresolved", "reason":"legal_HF_or_numerical_failure_leaves_output_undefined"}
+                return {"status":"unresolved", "reason":"legal_DFT_or_numerical_failure_leaves_output_undefined"}
             if failure > 0:
 
-                return {"status":"unresolved", "reason":"nonzero_oracle_failure_needs_explicit_joint_fallback_kernel",
+                return {"status":"unresolved", "reason":"nonzero_evaluator_failure_needs_explicit_joint_fallback_kernel",
                         "failure_probability_upper":failure}
         if self.graph is None:
 
@@ -1186,7 +1166,6 @@ class UniformProgramEnvelope:
                 if set(specs_by_region) != {0, 1}:
                     return {"status": "unresolved", "reason": "layered_raw_bank_missing_region_spec"}
 
-                # Compute exact regional normalizers & global output range PURELY from bound ProposalPartition!
                 ref_state = DeploymentState("route-b-base-ref", "base", (), 4, min(self.menu), alpha_radius=0.0)
                 laws = [regional_law(self.partition, ref_state, r) for r in (0, 1)]
                 for r in (0, 1):
@@ -1559,7 +1538,7 @@ def load_constant_effect_request(path):
         uniform=UniformProgramEnvelope.paper(base,menu=tuple(configuration.get("menu",UniformProgramEnvelope.__dataclass_fields__["menu"].default)),
             max_proposals=configuration.get("max_proposals"),scalar_failure_fallback=configuration.get("scalar_failure_fallback"),failure_certificate=failure,
             endpoint=configuration.get("endpoint","equal_budget"),maximum_production_queries=int(configuration.get("maximum_production_queries",4096)),
-            hf_queries_before_production=int(configuration.get("hf_queries_before_production",768)),
+            dft_queries_before_production=int(configuration.get("dft_queries_before_production",768)),
             reachability_run_dir=request.get("binding",{}).get("run_dir"),
             reachability_uniform_tree=configuration.get("reachability_uniform_tree"),
             calibration_contract=configuration.get("calibration_contract"),
@@ -1620,7 +1599,7 @@ def run_constant_effect_request(path,output_path=None):
                   and all("raw_conditional_distance_upper" in row and "conditional_variance_lower" in row for row in rows))
     except (KeyError,TypeError,ValueError):
         complete=False
-    valid_binding=(identity is not None and binding.get("method") in ("ss","mv")
+    valid_binding=(identity is not None and binding.get("method") in ("ss","delta")
                    and binding.get("endpoint") in ("equal_budget","equal_precision"))
     formal_inputs=(all(group.partition.scope=="certified_continuous_partition" for group in groups)
                    and not (program.graph is not None and program.graph.coverage=="complete_controlled_program"))
@@ -1722,8 +1701,8 @@ def prepare_constant_effect_request(run_dir,partition_file,method,endpoint="equa
     from .runtime import atomic_json
 
     run_dir,partition_file=Path(run_dir).resolve(),Path(partition_file).resolve()
-    if method not in ("ss","mv") or endpoint not in ("equal_budget","equal_precision"):
-        raise ValueError("常数贡献适配只接受ss/mv及固定512或n*终点")
+    if method not in ("ss","delta") or endpoint not in ("equal_budget","equal_precision"):
+        raise ValueError("常数贡献适配只接受ss/delta及固定512或n*终点")
     def read(path):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     manifest=read(run_dir/"run.json")
@@ -1768,7 +1747,7 @@ def prepare_constant_effect_request(run_dir,partition_file,method,endpoint="equa
             or not protocol.get("paired_methods_share_within_region")):
             return {"status":"undecided","reason":"actual_production_stream_does_not_match_joint_kernel","group":group}
         frozen,adoption,production=read(paths["freeze"]),read(paths["adoption"]),read(paths["production-constants"])
-        chosen=adoption["baseline" if method=="ss" else "multiview"]
+        chosen=adoption["baseline" if method=="ss" else "delta"]
         candidate=frozen["candidates"][chosen]
         if not frozen.get("frozen_before_validation") or candidate.get("status")!="ok":
             return {"status":"undecided","reason":"candidate_not_frozen_before_validation","group":group}
@@ -1891,7 +1870,7 @@ def prepare_constant_effect_request(run_dir,partition_file,method,endpoint="equa
         "failure_certificate":failure,"endpoint":endpoint,
         "reachability_uniform_tree":primitive.get("reachability_uniform_tree"),
         "maximum_production_queries":max(settings["production"],*settings["n_star_menu"]),
-        "hf_queries_before_production":settings["calibration"]+settings["validation"],
+        "dft_queries_before_production":settings["calibration"]+settings["validation"],
     }
     if primitive.get("calibration_contract") is not None:
         uniform_cfg["calibration_contract"] = primitive["calibration_contract"]

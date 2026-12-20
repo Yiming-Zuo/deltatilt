@@ -48,7 +48,7 @@ def test_real_dictionary_has_128_rbf_shared_temperature_scale_and_partial_parity
     np.testing.assert_allclose(full, partial, atol=1e-14)
     ss = Candidate("ss", np.zeros(130), source=3)
     assert ss.required_sources() == (3,)
-    assert Candidate("mv", np.zeros(132), source=3, variant="mv").required_sources() == (0, 1, 2, 3)
+    assert Candidate("delta", np.zeros(132), source=3, variant="delta").required_sources() == (0, 1, 2, 3)
     with pytest.raises(ValueError, match="128"):
         Dictionary.fit(data.y, data.source_u, data.log_pre, data.log_jac, dictionary.bounds, dictionary.periodic, centers=8)
 
@@ -92,10 +92,10 @@ def test_complete_paper_grid_and_per_fold_recovery(tmp_path):
     result, audit = fit_candidates(cal, dictionary, bank, [0.5, 0.5], checkpoint_path=tmp_path/"search")
     assert audit["paper_grid"] and audit["grid_size"] == 756
     assert audit["attempted_fits"] == 6050 == audit["executed_fits"]
-    assert result["ss"].alpha.shape == (130,) and result["mv"].alpha.shape == (132,)
+    assert result["ss"].alpha.shape == (130,) and result["delta"].alpha.shape == (132,)
     resumed, second = fit_candidates(cal, dictionary, bank, [0.5, 0.5], checkpoint_path=tmp_path/"search")
     assert second["executed_fits"] == 0 and second["reused_fits"] == 6050
-    np.testing.assert_array_equal(resumed["mv"].alpha, result["mv"].alpha)
+    np.testing.assert_array_equal(resumed["delta"].alpha, result["delta"].alpha)
     cal.log_f = cal.log_f+0.001
     with pytest.raises(ValueError, match="输入变化"):
         fit_candidates(cal, dictionary, bank, [0.5, 0.5], checkpoint_path=tmp_path/"search")
@@ -134,14 +134,14 @@ def test_pair_partition_consumes_dictionary_pair_whole():
     assert split["certificate_pair_slice"] == (5, 8)
 
 
-def test_nested_multiview_can_rescue_unadopted_single_source():
+def test_nested_delta_can_rescue_unadopted_single_source():
     exact = lambda x: Interval(x, x)
-    candidates = {name: Candidate(name, np.zeros(0)) for name in ("base", "ss", "mv")}
+    candidates = {name: Candidate(name, np.zeros(0)) for name in ("base", "ss", "delta")}
     joint = ValidationSet((exact(1), exact(1)),
-                          {"base": (exact(1.2), exact(1.2)), "ss": (exact(1.2), exact(1.2)), "mv": (exact(1.02), exact(1.02))},
+                          {"base": (exact(1.2), exact(1.2)), "ss": (exact(1.2), exact(1.2)), "delta": (exact(1.02), exact(1.02))},
                           (exact(.5), exact(.5)), {name: (exact(.5), exact(.5)) for name in candidates}, {name: .5 for name in candidates})
     adopted = nested_adoption(candidates, joint)
-    assert adopted["baseline"] == "base" and adopted["multiview"] == "mv"
+    assert adopted["baseline"] == "base" and adopted["delta"] == "delta"
     assert nested_adoption(candidates, None)["status"] == "validation_unresolved"
     assert stratified_risk([.5, .5], [.3, .3], .5) == pytest.approx(.05)
 
@@ -151,7 +151,7 @@ def test_validation_costs_are_measured_by_actual_candidate():
     y = np.r_[np.tile([-.3, .2], (16, 1)), np.tile([.3, .2], (16, 1))]
     data = make_data(y, role="validation")
     candidates = {"base": Candidate("base", np.zeros(0)), "ss": Candidate("ss", np.zeros(130)),
-                  "mv": Candidate("mv", np.zeros(132), variant="mv")}
+                  "delta": Candidate("delta", np.zeros(132), variant="delta")}
     masses = {name: (Interval(.49, .51), Interval(.49, .51)) for name in candidates}
     missing = build_validation_set(data, dictionary, candidates, masses, range_certificate=None)
     assert missing.status == "missing_range_certificate" and missing.timings["common"] > 0
@@ -206,7 +206,7 @@ def test_reference_nested_control_and_finite_n_laplace():
     assert PRODUCTION_MENU[-2:] == (3072, 4096)
 
 
-def test_energy_fit_uses_hf_measure_and_signed_stacking_is_exact():
+def test_energy_fit_uses_dft_measure_and_signed_stacking_is_exact():
     rng = np.random.default_rng(30)
     phi = rng.uniform(-1, 1, (32, 132))
     residual = rng.normal(0, 1, 32)
@@ -219,7 +219,7 @@ def test_energy_fit_uses_hf_measure_and_signed_stacking_is_exact():
     expected = weights @ ((residual-weights @ residual)**2)
     assert objective.evaluate(np.zeros(132), False) == pytest.approx(expected)
     np.testing.assert_allclose(signed_stacking_tilt(phi, alpha), phi @ alpha, atol=1e-15)
-    frozen = Candidate("mv", alpha.copy(), k=3, variant="mv", n_star=768)
+    frozen = Candidate("delta", alpha.copy(), k=3, variant="delta", n_star=768)
     ablated = zero_differences(frozen)
     assert ablated.k == 3 and ablated.n_star == 768 and np.all(ablated.alpha[-2:] == 0)
     np.testing.assert_array_equal(frozen.alpha, alpha)

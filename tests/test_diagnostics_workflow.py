@@ -21,7 +21,7 @@ def test_auxiliary_energy_and_equal_source_fit_use_real_solver(tmp_path):
 
     energy_grid = SearchGrid(sources=(0,), beta_indices=(1,), bandwidth_indices=(1,), penalties=(.1,), quota_numerators=(4,))
     energy, audit = fit_candidates(data, dictionary, bank, [.5, .5], variants=("energy",), grid=energy_grid,
-                                   energy_measure="hf_target", checkpoint_path=tmp_path/"energy")
+                                   energy_measure="dft_target", checkpoint_path=tmp_path/"energy")
     assert energy["energy"].status == "ok" and audit["attempted_fits"] == 5
     equal_grid = SearchGrid(sources=(4,), beta_indices=(1,), bandwidth_indices=(1,), penalties=(.1,), quota_numerators=(4,))
     equal, audit = fit_candidates(data, dictionary, bank, [.5, .5], variants=("equal_energy",), grid=equal_grid,
@@ -30,7 +30,7 @@ def test_auxiliary_energy_and_equal_source_fit_use_real_solver(tmp_path):
     full = equal["equal_energy"].features(dictionary, data)
     partial = equal["equal_energy"].features_partial(dictionary, data.y, {j: data.source_u[:, j] for j in range(4)}, data.log_pre, data.log_jac, data.region)
     np.testing.assert_allclose(full, partial)
-    with pytest.raises(ValueError, match="hf_target"):
+    with pytest.raises(ValueError, match="dft_target"):
         fit_candidates(data, dictionary, bank, [.5, .5], variants=("energy",), grid=energy_grid)
 
 
@@ -47,24 +47,24 @@ def test_failed_grid_items_remain_unresolved_without_weight_clipping(tmp_path):
     data.log_f = data.log_f.copy()
     data.log_f[0] = -10000
     grid = SearchGrid(sources=(0,), beta_indices=(1,), bandwidth_indices=(1,), penalties=(.1,), quota_numerators=(4,))
-    candidates, audit = fit_candidates(data, dictionary, bank, [.5, .5], variants=("ss", "mv"), grid=grid,
+    candidates, audit = fit_candidates(data, dictionary, bank, [.5, .5], variants=("ss", "delta"), grid=grid,
                                        checkpoint_path=tmp_path/"failed")
     assert candidates["ss"].status == "undecided_all_grid_items_failed"
-    assert candidates["mv"].status == "undecided_all_grid_items_failed"
+    assert candidates["delta"].status == "undecided_all_grid_items_failed"
     assert len(audit["failures"]) == 6
-    assert candidates["mv"].alpha.shape == (132,)
-    replay, resumed = fit_candidates(data, dictionary, bank, [.5, .5], variants=("ss", "mv"), grid=grid,
+    assert candidates["delta"].alpha.shape == (132,)
+    replay, resumed = fit_candidates(data, dictionary, bank, [.5, .5], variants=("ss", "delta"), grid=grid,
                                       checkpoint_path=tmp_path/"failed")
-    assert resumed["executed_fits"] == 0 and replay["mv"].status == candidates["mv"].status
+    assert resumed["executed_fits"] == 0 and replay["delta"].status == candidates["delta"].status
 
 
 def test_target_energy_fold_normalization_and_shared_intercept():
     from deltatilt.physical.calibration import energy_log_weights, EnergyObjective
     region = np.array([0, 0, 1, 1])
     lw = np.log([1., 3., 40., 40.])
-    w = energy_log_weights(lw, region, [.2, .8], "hf_target")
+    w = energy_log_weights(lw, region, [.2, .8], "dft_target")
     np.testing.assert_allclose(np.exp(w), [.125,.375,.25,.25])
-    np.testing.assert_allclose(energy_log_weights(lw+region*300, region, [.9,.1], "hf_target"), w)
+    np.testing.assert_allclose(energy_log_weights(lw+region*300, region, [.9,.1], "dft_target"), w)
     obj = EnergyObjective(np.zeros((4,132)), np.array([1.,1.,-1.,-1.]), w, 0.)
     assert obj.evaluate(np.zeros(132), derivatives=False) == pytest.approx(1.)
 
@@ -75,7 +75,7 @@ def test_matched_and_full_energy_controls():
     dictionary, data, bank = _inputs()
     data.log_f[:] = np.linspace(-2, 2, 16)
     grid = SearchGrid((0,1), (1,), (1,), (.1,), (4,))
-    selected = Candidate("mv", np.zeros(132), source=1, k=3, variant="mv")
+    selected = Candidate("delta", np.zeros(132), source=1, k=3, variant="delta")
     fits, audits = objective_controls(data,dictionary,bank,[.2,.8],selected,grid=grid)
     assert fits["energy_at_risk_quota"].k == 3
     assert all(fits[k].k == 4 for k in audits)

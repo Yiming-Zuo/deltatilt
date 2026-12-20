@@ -1,4 +1,3 @@
-"""Optional research streams, disjoint from panel deployment and its cost accounting."""
 
 import numpy as np
 from ..runtime import atomic_npz
@@ -37,7 +36,7 @@ def export_banks(workflow, groups):
         )
         ids = 6 * 10**15 + workflow.code * 10**11 + group * 10**9 + stream * 10**7 + np.arange(size)
         uid = f"study/{role}/g{group}"
-        log_f = workflow.queries.hf_values(y, role=uid)[1] if labels else np.full(size, np.nan)
+        log_f = workflow.queries.dft_values(y, role=uid)[1] if labels else np.full(size, np.nan)
         u = np.empty((size, 0))
         if sources:
             cols = workflow.queries.source_query(y, role=uid)

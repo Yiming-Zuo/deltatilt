@@ -1,4 +1,3 @@
-"""Independent antithetic transport strata with known probabilities."""
 
 import numpy as np
 

@@ -314,7 +314,7 @@ def summarize_panel(records: list[dict], references: dict, *, molecules=("F1", "
 
     if len(set(molecules)) != len(molecules) or not molecules or groups < 1 or batches < 1:
         raise ValueError("面板设计需非空、互异分子以及正的组数和批数")
-    keys = [(m, g, b, a) for m in molecules for g in range(groups) for b in range(batches) for a in ("ss", "mv")]
+    keys = [(m, g, b, a) for m in molecules for g in range(groups) for b in range(batches) for a in ("ss", "delta")]
     key_set = set(keys)
     index = {}
     for row in records:
@@ -335,7 +335,7 @@ def summarize_panel(records: list[dict], references: dict, *, molecules=("F1", "
     def finite(value):
         return isinstance(value, (int, float, np.number)) and math.isfinite(value)
 
-    for method in ("ss", "mv"):
+    for method in ("ss", "delta"):
         by_molecule = {}
         for molecule in molecules:
             if molecule not in references:
@@ -380,11 +380,11 @@ def summarize_panel(records: list[dict], references: dict, *, molecules=("F1", "
     ratios = {}
     for field in ("risk", "mse512"):
         denominator = methods["ss"][field]
-        ratios[field] = methods["mv"][field] / denominator if denominator > 0 else None
+        ratios[field] = methods["delta"][field] / denominator if denominator > 0 else None
     ss_times = [methods["ss"]["molecules"][m]["expected_time_hours_point"] for m in molecules]
-    mv_times = [methods["mv"]["molecules"][m]["expected_time_hours_point"] for m in molecules]
-    ratios["equal_precision_cost"] = (float(np.exp(np.mean(np.log(np.asarray(mv_times) / np.asarray(ss_times)))))
-                                      if all(value is not None and value > 0 for value in ss_times + mv_times) else None)
+    delta_times = [methods["delta"]["molecules"][m]["expected_time_hours_point"] for m in molecules]
+    ratios["equal_precision_cost"] = (float(np.exp(np.mean(np.log(np.asarray(delta_times) / np.asarray(ss_times)))))
+                                      if all(value is not None and value > 0 for value in ss_times + delta_times) else None)
     return {"status": "equal_budget_point_estimates_complete" if unresolved else "point_estimates_complete",
             "methods": methods, "ratios": ratios, "unresolved_endpoints": unresolved,
             "formal_gates": "需联合参考、常数、全状态范围与时间证书后单独反演；点值不代表通过"}

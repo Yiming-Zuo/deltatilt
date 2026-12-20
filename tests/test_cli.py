@@ -103,7 +103,7 @@ def test_confirm_uses_one_test_event_for_two_frozen_branches(tmp_path,monkeypatc
     calls=[]
     def confirm(inputs,frozen_paths,output_dir,*,budget):
         calls.append((inputs,frozen_paths,output_dir,budget))
-        return {'status':'resource_limit','shared_test_event':True,'branches':{'zero_hf':{},'hf_calibrated':{}}}
+        return {'status':'resource_limit','shared_test_event':True,'branches':{'zero_dft':{},'dft_calibrated':{}}}
     monkeypatch.setattr(mechanism,'run_confirmation_branches',confirm)
     argv=['mechanism-confirm','--config',str(PROJECT/'configs/aspirin.json'),
           str(PROJECT/'configs/3bpa.json'),'--output',str(root)]
@@ -112,10 +112,10 @@ def test_confirm_uses_one_test_event_for_two_frozen_branches(tmp_path,monkeypatc
     assert result['status']=='resource_limit' and result['shared_test_event']
     assert len(calls)==1
     inputs,frozen,out,budget=calls[0]
-    assert set(frozen)=={'zero_hf','hf_calibrated'} and out==root/'confirmation'
+    assert set(frozen)=={'zero_dft','dft_calibrated'} and out==root/'confirmation'
     assert all(set(value)=={'test','reference','labels'} for value in inputs.values())
-    assert frozen['zero_hf']==root/'fit/zero_hf_predictions.json'
-    assert frozen['hf_calibrated']==root/'calibration/hf_calibrated_predictions.json'
+    assert frozen['zero_dft']==root/'fit/zero_dft_predictions.json'
+    assert frozen['dft_calibrated']==root/'calibration/dft_calibrated_predictions.json'
     assert budget.max_boxes==2**20 and budget.max_seconds==48*3600
 
 
@@ -173,7 +173,7 @@ def test_certify_constants_then_summarize_public_commands(tmp_path):
     result_path = tmp_path / 'cli-constant-result.json'
     command = [sys.executable, '-m', 'deltatilt', 'certify-constants',
                '--run-dir', str(tmp_path / 'interface-run'),
-               '--partition', str(tmp_path / 'primitive.json'), '--method', 'mv',
+               '--partition', str(tmp_path / 'primitive.json'), '--method', 'delta',
                '--output', str(result_path)]
     computed = subprocess.run(command, cwd=PROJECT, capture_output=True, text=True, check=True)
     assert json.loads(computed.stdout)['schema'] == 'corrective_fusion.constant-effect.result.v2'
@@ -186,13 +186,13 @@ def test_certify_constants_then_summarize_public_commands(tmp_path):
         group['decision'] = deepcopy(actual['decision'])
         group['production_constants'] = deepcopy(actual['production_constants'])
         for batch in group['production']:
-            for method, decision in (('ss', 'baseline'), ('mv', 'multiview')):
+            for method, decision in (('ss', 'baseline'), ('delta', 'delta')):
                 chosen = group['decision'][decision]
                 candidate = group['candidates'][chosen]
                 row = batch['methods'][method]
                 row.update(candidate=chosen, quota_k=candidate['k'], n_star=candidate['n_star'])
                 row['endpoints']['equal_precision']['n'] = candidate['n_star']
-    certificates['constant_effect'] = {'F1': {'mv': {'equal_budget': result_path.name}}}
+    certificates['constant_effect'] = {'F1': {'delta': {'equal_budget': result_path.name}}}
     for name, value in (('config.json', config), ('panel.json', results), ('certificates.json', certificates)):
         (tmp_path / name).write_text(json.dumps(value))
     output = tmp_path / 'panel-inference.json'
@@ -201,8 +201,8 @@ def test_certify_constants_then_summarize_public_commands(tmp_path):
         '--output', str(output)], cwd=PROJECT, capture_output=True, text=True, check=True)
     panel = json.loads(summarized.stdout)
     assert panel == json.loads(output.read_text())
-    gate = panel['gates']['constant_variance_by_endpoint']['equal_budget']['F1']['mv']
+    gate = panel['gates']['constant_variance_by_endpoint']['equal_budget']['F1']['delta']
     assert gate['raw_input_binding_verified'] and not gate['kernel_recomputed']
     assert gate['reason'] == 'primitive_partition_does_not_separate_positive_V0'
-    assert panel['gates']['constant_variance']['F1']['mv']['status'] == 'undecided'
+    assert panel['gates']['constant_variance']['F1']['delta']['status'] == 'undecided'
     assert panel['gates']['equal_precision_cost']['status'] == 'undecided'

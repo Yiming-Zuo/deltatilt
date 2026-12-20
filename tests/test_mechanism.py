@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from deltatilt.mechanism.moments import (observations,project,hf_calibration_uncentered,
+from deltatilt.mechanism.moments import (observations,project,dft_calibration_uncentered,
     test_moments as compute_test_moments,endpoints,design_statistics)
 from deltatilt.mechanism.spectral import error_gram,difference_kernel,contrast_matrix,fit_spectral,finite_spectrum
 from deltatilt.mechanism.pivot import coordinate_moments,innovation_statistics,calibrate_pivot,registered_test_pivot
@@ -27,16 +27,16 @@ def test_finite_mean_deduction_by_complete_enumeration():
 
 def test_ht_and_design_covariance_all_subsets():
     rng=np.random.default_rng(4);values=rng.normal(size=(12,5,7))+20
-    ref=rng.normal(size=(4,7))+7;hf=rng.normal(size=7)+10
+    ref=rng.normal(size=(4,7))+7;dft=rng.normal(size=7)+10
     obs=observations(values,ref,1.);s=4;weak=[0,3];n=4;rows=[]
-    shift=values[:,s].mean();target,cov=design_statistics(obs,hf-shift,s,weak,n)
+    shift=values[:,s].mean();target,cov=design_statistics(obs,dft-shift,s,weak,n)
     for indices in combinations(range(7),n):
-        p=np.array(indices);r=[hf_calibration_uncentered(values,obs,p,hf[p],s,w) for w in weak]
+        p=np.array(indices);r=[dft_calibration_uncentered(values,obs,p,dft[p],s,w) for w in weak]
         rows.append([r[0]['sample_A'],r[1]['sample_A'],r[0]['sample_E']])
     rows=np.array(rows)
     np.testing.assert_allclose(rows.mean(0),target,atol=2e-13)
     np.testing.assert_allclose(np.cov(rows,rowvar=False,bias=True),cov,atol=5e-12)
-    ti,ci=interval_design(obs,[I(float(x),float(x)) for x in hf-shift],s,weak,n)
+    ti,ci=interval_design(obs,[I(float(x),float(x)) for x in dft-shift],s,weak,n)
     assert all(y.contains(float(x)) for x,y in zip(target,ti))
     assert all(y.contains(float(x)) for x,y in zip(cov.flat,ci.flat))
 
@@ -138,7 +138,7 @@ def test_joint_set_contains_known_finite_spectrum():
     assert not model.evaluate(incompatible).possible
 
 
-def test_hf_joint_design_inversion_contains_known_full_target():
+def test_dft_joint_design_inversion_contains_known_full_target():
     from deltatilt.mechanism.example import finite_model_fixture
     fixture=finite_model_fixture(pool_size=544)
     obs=observations(fixture['fit'],fixture['reference'],fixture['training_variance'])
@@ -196,7 +196,7 @@ def test_formal_pivot_guard_and_refutation_are_not_undecided():
     assert result['aspirin']['96_r1']['status']=='refuted'
     assert set(result['aspirin']['96_r1']['certified_refuted_gates'])=={'fraction_error','regret','gain_prediction'}
     zero={'inputs':{'aspirin':{'reference':{'path':'frozen.npz'}}},'pivot':{}}
-    assert original_zero_identity({'stage':'hf_calibrated_frozen','identity':{'zero_identity':zero}})==zero
+    assert original_zero_identity({'stage':'dft_calibrated_frozen','identity':{'zero_identity':zero}})==zero
 
 
 def test_full_unknown_domain_data_contraction_and_certified_refutation():
@@ -234,13 +234,13 @@ def test_shared_test_set_propagates_both_frozen_coefficients():
     from deltatilt.mechanism.example import finite_model_fixture
     f=finite_model_fixture();idx=f['test_width_indices']
     obs=observations(f['test'][:,idx],f['reference'],f['training_variance'])
-    decisions={'zero_hf':{'32_r4':{'weight':.25,'fraction_train':.1,'gain':1e-7}},
-               'hf_calibrated':{'32_r4':{'weight':-.5,'fraction_train':.2,'gain':2e-7}}}
+    decisions={'zero_dft':{'32_r4':{'weight':.25,'fraction_train':.1,'gain':1e-7}},
+               'dft_calibrated':{'32_r4':{'weight':-.5,'fraction_train':.2,'gain':2e-7}}}
     model=IndependentJointModel(obs,f['labels'],f['parameters'][idx],f['test_widths'],'aspirin',registered_test_pivot(),frozen_branches=decisions)
     result=model.evaluate({k:I(v,v) for k,v in f['known_test_witness'].items()})
     assert result.feasible
-    assert result.outputs['zero_hf|32_r4.gain']!=result.outputs['hf_calibrated|32_r4.gain']
-    assert result.outputs['zero_hf|32_r4.H']==result.outputs['hf_calibrated|32_r4.H']
+    assert result.outputs['zero_dft|32_r4.gain']!=result.outputs['dft_calibrated|32_r4.gain']
+    assert result.outputs['zero_dft|32_r4.H']==result.outputs['dft_calibrated|32_r4.H']
 
 
 def test_witness_cpu_and_real_memory_budget_persist(tmp_path,monkeypatch):

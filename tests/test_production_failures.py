@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from deltatilt.backends.psi4 import HFCalculationError
+from deltatilt.backends.psi4 import DFTCalculationError
 from deltatilt.config import load_config
 from deltatilt.examples import AnalyticSystem
 from deltatilt.physical.calibration import Candidate
@@ -25,13 +25,13 @@ class UniformBase:
         return np.full(len(y), -self.log_volume)
 
 
-class PointFailureOracle:
+class PointFailureEvaluator:
     def __init__(self, system, failure_index=None):
         self.system, self.failure_index = system, failure_index
         self.config = SimpleNamespace(workers=1)
 
     def evaluate_with_cost(self, xyz, query_ids):
-        values = self.system.hf.evaluate(xyz)
+        values = self.system.dft.evaluate(xyz)
         rows = []
         for i, (identifier, value) in enumerate(zip(query_ids, values)):
             failed = i == self.failure_index
@@ -41,7 +41,7 @@ class PointFailureOracle:
         report = {"queries": rows, "batch_wall_seconds": 0.001 * len(rows),
                   "purpose": "controlled_failure_fixture"}
         if self.failure_index is not None and self.failure_index < len(rows):
-            raise HFCalculationError(report)
+            raise DFTCalculationError(report)
         return values, report
 
 
@@ -54,13 +54,13 @@ def workflow(tmp_path, monkeypatch, failure_index=None, cap=100000):
     config["limits"]["max_rejection_proposals"] = cap
     flow = SimpleNamespace(artifact_identity=lambda: {"fixture": "uniform"})
     run = PhysicalWorkflow(config, tmp_path, "analytic", system.domain, flow, system.source_adapters,
-                           PointFailureOracle(system, failure_index), system.source_adapters[3])
-    run.queries.anchor = {"hf_kcal_mol": float(system.energy(system.domain.reference_y[None])[0]),
+                           PointFailureEvaluator(system, failure_index), system.source_adapters[3])
+    run.queries.anchor = {"dft_kcal_mol": float(system.energy(system.domain.reference_y[None])[0]),
                           "y": system.domain.reference_y.tolist()}
     atomic_json(tmp_path / "stages" / "g0-deployment-anchors.json", {
-        method: {"seconds": 0, "interval": {"status": "fixture_anchor"}} for method in ("ss", "mv")})
+        method: {"seconds": 0, "interval": {"status": "fixture_anchor"}} for method in ("ss", "delta")})
     certificate = {"estimates": [.5, .5], "log_ratio_interval": {"low": 0, "high": 0}}
-    constants = {"certificates": {"base": certificate, "other": certificate}, "method_stops": {"ss": None, "mv": None}}
+    constants = {"certificates": {"base": certificate, "other": certificate}, "method_stops": {"ss": None, "delta": None}}
     return run, constants
 
 
@@ -68,32 +68,31 @@ def test_failure_in_extra_study_point_preserves_both_nstar_results(tmp_path, mon
     run, constants = workflow(tmp_path, monkeypatch, failure_index=200)
     candidate = Candidate("base", np.zeros(0), k=4, n_star=128)
     try:
-        result = run._production(0, 0, None, {"base": candidate}, {"baseline": "base", "multiview": "base"}, constants)
+        result = run._production(0, 0, None, {"base": candidate}, {"baseline": "base", "delta": "base"}, constants)
     finally:
         run.close()
     assert result["status"] == "partially_failed"
-    for method in ("ss", "mv"):
+    for method in ("ss", "delta"):
         endpoints = result["methods"][method]["endpoints"]
         assert endpoints["equal_precision"]["status"] == "complete"
         assert endpoints["equal_precision"]["n"] == 128
         assert endpoints["equal_budget"]["status"] == "failed"
-        assert endpoints["equal_budget"]["reason"] == "hf_failure_in_frozen_prefix"
+        assert endpoints["equal_budget"]["reason"] == "dft_failure_in_frozen_prefix"
         with np.load(result["methods"][method]["data"]) as raw:
             assert np.isnan(raw["log_f"]).sum() == 1
-            assert not raw["hf_success"][200]
-
+            assert not raw["dft_success"][200]
 
 def test_coupled_sampling_shortage_preserves_finished_method_and_512_prefix(tmp_path, monkeypatch):
     run, constants = workflow(tmp_path, monkeypatch, cap=800)
     candidates = {"base": Candidate("base", np.zeros(0), k=4, n_star=128),
                   "other": Candidate("other", np.zeros(0), k=4, n_star=1024)}
     try:
-        result = run._production(0, 0, None, candidates, {"baseline": "base", "multiview": "other"}, constants)
+        result = run._production(0, 0, None, candidates, {"baseline": "base", "delta": "other"}, constants)
     finally:
         run.close()
     assert result["sampling_failures"]
-    ss, mv = result["methods"]["ss"]["endpoints"], result["methods"]["mv"]["endpoints"]
+    ss, delta_arm = result["methods"]["ss"]["endpoints"], result["methods"]["delta"]["endpoints"]
     assert ss["equal_budget"]["status"] == ss["equal_precision"]["status"] == "complete"
-    assert mv["equal_budget"]["status"] == "complete"
-    assert mv["equal_precision"]["status"] == "failed"
-    assert mv["equal_precision"]["reason"] == "sampling_prefix_incomplete"
+    assert delta_arm["equal_budget"]["status"] == "complete"
+    assert delta_arm["equal_precision"]["status"] == "failed"
+    assert delta_arm["equal_precision"]["reason"] == "sampling_prefix_incomplete"

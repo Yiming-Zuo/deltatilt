@@ -130,7 +130,7 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
     data.validate()
     if data.role != "validation":
         raise ValueError("独立采用只接受 validation 查询")
-    if not {"base", "ss", "mv"}.issubset(candidates):
+    if not {"base", "ss", "delta"}.issubset(candidates):
         raise ValueError("嵌套采用必须有三个已冻结候选")
     if range_certificate is None:
         elapsed = time.perf_counter()-started
@@ -140,9 +140,9 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
     shift = float(np.max(ranges[:, 1]))
     log_v = data.log_f-data.log_pre
     delta_component = delta/(scope_groups*14)
-    raw_I, raw_K = [], {name: [] for name in ("base", "ss", "mv")}
+    raw_I, raw_K = [], {name: [] for name in ("base", "ss", "delta")}
     raw_i_seconds, per_candidate = 0.0, {name: 0.0 for name in raw_K}
-    paired_G_upper = {pair: [math.inf, math.inf] for pair in (("ss", "base"), ("mv", "base"), ("mv", "ss"))}
+    paired_G_upper = {pair: [math.inf, math.inf] for pair in (("ss", "base"), ("delta", "base"), ("delta", "ss"))}
     blocks = dictionary.blocks(data.y, data.source_u, data.log_pre, data.log_jac, data.region)
     feature_cache = {}
     for name in raw_K:
@@ -156,7 +156,7 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
         rows = data.region == R
         actual = log_v[rows]
         if np.any(actual < ranges[R, 0]-1e-12) or np.any(actual > ranges[R, 1]+1e-12):
-            raise ValueError("HF 验证值违反独立全域范围证书")
+            raise ValueError("DFT 验证值违反独立全域范围证书")
         values = np.exp(actual-shift)
         low, high = np.exp(ranges[R]-shift)
         if np.any(values == 0) or low == 0:
@@ -165,7 +165,7 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
         raw_I.append(bounded_mean_interval(values, float(np.nextafter(low, 0)), float(np.nextafter(high, np.inf)), delta_component))
         raw_i_seconds += time.perf_counter()-before
         second_cache = {}
-        for name in ("base", "ss", "mv"):
+        for name in ("base", "ss", "delta"):
             before = time.perf_counter()
             candidate = candidates[name]
             phi = feature_cache[name]
@@ -178,7 +178,7 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
             second_cache[name] = second
             raw_K[name].append(bounded_mean_interval(second, float(np.nextafter(bounds[0], 0)), float(np.nextafter(bounds[1], np.inf)), delta_component))
             per_candidate[name] += time.perf_counter()-before
-        for a, b in (("ss", "base"), ("mv", "base"), ("mv", "ss")):
+        for a, b in (("ss", "base"), ("delta", "base"), ("delta", "ss")):
             before = time.perf_counter()
             cand_a, cand_b = candidates[a], candidates[b]
             ma_hi_raw = float(mass_intervals[a][R].high)
@@ -191,7 +191,7 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
                 r_diff = r_a
             elif (
                 cand_b.variant == "ss"
-                and cand_a.variant in ("ss", "mv", "same_family", "cross_family", "energy", "stacking")
+                and cand_a.variant in ("ss", "delta", "same_family", "cross_family", "energy", "stacking")
                 and cand_a.source == cand_b.source
                 and cand_a.beta_index == cand_b.beta_index
                 and cand_a.bandwidth_index == cand_b.bandwidth_index
@@ -236,8 +236,8 @@ def build_validation_set(data, dictionary, candidates, mass_intervals, *, range_
     timings = {"common": max(0.0, elapsed-raw_i_seconds-sum(per_candidate.values())), "raw_I": raw_i_seconds,
                "per_candidate": per_candidate, "elapsed": elapsed}
     return ValidationSet(tuple(raw_I), {k: tuple(v) for k, v in raw_K.items()}, tuple(mass_intervals["base"]),
-                         {name: tuple(mass_intervals[name]) for name in ("base", "ss", "mv")},
-                         {name: candidates[name].k/8 for name in ("base", "ss", "mv")}, shift,
+                         {name: tuple(mass_intervals[name]) for name in ("base", "ss", "delta")},
+                         {name: candidates[name].k/8 for name in ("base", "ss", "delta")}, shift,
                          range_certificate.certificate_id, timings=timings,
                          paired_G_upper={pair: tuple(vals) for pair, vals in paired_G_upper.items()},
                          paired_factor=0.95)
@@ -247,8 +247,8 @@ def nested_adoption(candidates, joint_set):
 
     started = time.perf_counter()
     if joint_set is None or joint_set.status != "ok":
-        return {"baseline": "base", "multiview": "base", "status": "validation_unresolved",
-                "baseline_adopted": False, "multiview_adopted": False, "comparisons": {},
+        return {"baseline": "base", "delta": "base", "status": "validation_unresolved",
+                "baseline_adopted": False, "delta_adopted": False, "comparisons": {},
                 "costs_retained": True, "comparison_seconds": {},
                 "validation_timings": {} if joint_set is None else joint_set.timings,
                 "decision_common_seconds": time.perf_counter()-started}
@@ -262,14 +262,14 @@ def nested_adoption(candidates, joint_set):
         if comparisons["ss_vs_base"]["high"] < 0:
             baseline = "ss"
     deployed = baseline
-    if candidates["mv"].status == "ok":
+    if candidates["delta"].status == "ok":
         before = time.perf_counter()
-        comparisons["mv_vs_"+baseline] = joint_set.difference_interval("mv", baseline).to_dict()
-        comparison_seconds["mv_vs_"+baseline] = time.perf_counter()-before
-        if comparisons["mv_vs_"+baseline]["high"] < 0:
-            deployed = "mv"
-    return {"baseline": baseline, "multiview": deployed, "status": "ok",
-            "baseline_adopted": baseline == "ss", "multiview_adopted": deployed == "mv",
+        comparisons["delta_vs_"+baseline] = joint_set.difference_interval("delta", baseline).to_dict()
+        comparison_seconds["delta_vs_"+baseline] = time.perf_counter()-before
+        if comparisons["delta_vs_"+baseline]["high"] < 0:
+            deployed = "delta"
+    return {"baseline": baseline, "delta": deployed, "status": "ok",
+            "baseline_adopted": baseline == "ss", "delta_adopted": deployed == "delta",
             "comparisons": comparisons, "costs_retained": True,
             "comparison_seconds": comparison_seconds, "validation_timings": joint_set.timings,
             "decision_common_seconds": max(0.0, time.perf_counter()-started-sum(comparison_seconds.values()))}

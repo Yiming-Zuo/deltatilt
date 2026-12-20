@@ -1,4 +1,3 @@
-"""Capacity forecasts and independent regional scoring for the CHNO series."""
 
 from dataclasses import dataclass
 import numpy as np
@@ -30,7 +29,6 @@ def center(x, w, region):
 
 
 def forecast(reference, fit, region, log_jac_over_q, *, fixed_weights=None):
-    """No target input. Array order is replica, width, conformation."""
     n = len(region)
     if reference.shape != (4, n) or fit.shape != (12, 5, n) or not np.isfinite(fit).all():
         raise ValueError("Expected 4 reference and 12 x 5 fit outputs")
@@ -102,7 +100,6 @@ def pairings(strong, weak):
 
 
 def mismatch(log_w, tilt, region, norm_tilt=None, norm_region=None, quota=0.5):
-    """log_w = log(f/q0), tilt = log(q0/q) up to regional constants."""
     if not 0 < quota < 1 or not np.isfinite([log_w, tilt]).all():
         raise ValueError("Invalid quota or nonfinite observations")
     if norm_tilt is None:
@@ -144,7 +141,6 @@ class Sample:
 
 
 def score_pair(step, cal, val, evaluation, normalization, anchor, scale):
-    """baseline = u_s + log(q_pre) - log(J_phys). Normalization needs no DFT."""
     blocks = (cal, val, evaluation, normalization)
     ids = np.concatenate([s.ids for s in blocks])
     if len(np.unique(ids)) != len(ids) or scale <= 0:
@@ -176,7 +172,7 @@ def score_pair(step, cal, val, evaluation, normalization, anchor, scale):
             "baseline": 0.0,
             "fitted": fitted,
             "validated": chosen,
-            "oracle": optimum(evaluation, (-2, 2) if bounded else (-4.5, 6.0)),
+            "evaluator": optimum(evaluation, (-2, 2) if bounded else (-4.5, 6.0)),
         }
         if not bounded:
             values.update(forward=0.5, reverse=-0.5)
@@ -189,7 +185,6 @@ def score_pair(step, cal, val, evaluation, normalization, anchor, scale):
 
 
 def pairing_shift(strong, weak, log_w, region):
-    """All 240 off-diagonal pairings, target and strong seed held fixed."""
     w = weights(log_w, region)
     s = center(strong, w, region)
     t = center(weak, w, region)
@@ -221,7 +216,6 @@ def angular_effects(outputs, log_w, region, log_jac_over_q):
 
 
 def angular_corrections(blocks, outputs):
-    """S7.7a. The four-replica averages share the (96,1) baseline."""
     from scipy.optimize import minimize
 
     base = []
@@ -283,7 +277,6 @@ def angular_corrections(blocks, outputs):
 
 
 def orthogonal_design(g, difference, region, log_weight):
-    """Freeze regional slopes, offsets and RMS ratios on the independent design sample."""
     w = weights(log_weight, region)
     rows = []
     for take in masks(region):
@@ -309,7 +302,6 @@ def orthogonal_field(design, g, difference, region):
 
 
 def shared_sweep(fit_bank, fit_models, blocks, outputs, design_bank, design_models):
-    """S7.7b. Input energies contain the shared component g at eta=1."""
     from dataclasses import replace
     from scipy.special import rel_entr
 

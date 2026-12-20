@@ -331,7 +331,7 @@ class BankManager:
                 source_features[key] = np.tanh(raw / scale) if scale else np.zeros(n)
                 owners = [other.name for other in nonbase if (other.source, other.beta_index) == key]
                 events.append(dict(component=f"source_{key[0]}_beta_{key[1]}", candidates=owners, seconds=time.perf_counter() - begin))
-            indices = ((0, 1) if c.variant in ("mv", "energy", "stacking") else
+            indices = ((0, 1) if c.variant in ("delta", "energy", "stacking") else
                        (0,) if c.variant == "same_family" else (1,) if c.variant == "cross_family" else ())
             assembly_started, difference_seconds = time.perf_counter(), 0.0
             columns = [source_features[key][:, None], geometry[c.bandwidth_index], (region == 0)[:, None].astype(float)]
@@ -341,7 +341,7 @@ class BankManager:
                     raw = sources[0] - sources[index + 1] - self.dictionary.difference_anchor[index]
                     scale = self.dictionary.difference_scales[index]
                     differences[index] = np.tanh(raw / scale) if scale else np.zeros(n)
-                    owners = [other.name for other in nonbase if other.variant in ("mv", "energy", "stacking") or other.variant == ("same_family" if index == 0 else "cross_family")]
+                    owners = [other.name for other in nonbase if other.variant in ("delta", "energy", "stacking") or other.variant == ("same_family" if index == 0 else "cross_family")]
                     duration = time.perf_counter() - begin
                     difference_seconds += duration
                     events.append(dict(component=f"difference_{index}", candidates=owners, seconds=duration))
@@ -390,9 +390,9 @@ class BankManager:
             raise ValueError("规划停止回调必须同时提供可序列化的固定输入身份字典")
         if stop_callback is None and stop_identity is not None:
             raise ValueError("没有停止回调时不能登记回调输入身份")
-        requirements = {"ss": {"base", "ss"}, "mv": {"base", "ss", "mv"}} if method_requirements is None else {
+        requirements = {"ss": {"base", "ss"}, "delta": {"base", "ss", "delta"}} if method_requirements is None else {
             method: set(names) for method, names in method_requirements.items()}
-        if method_requirements is not None and (set(requirements) != {"ss", "mv"} or
+        if method_requirements is not None and (set(requirements) != {"ss", "delta"} or
                 any(not names or not names.issubset({c.name for c in candidate_list}) for names in requirements.values())):
             raise ValueError("正式方法的常数依赖须为实际候选的非空子集")
         if self.dictionary is None and any(len(c.alpha) for c in candidate_list):
@@ -437,7 +437,7 @@ class BankManager:
             cert_start = opt_stop
         controls, timing = self._controls(candidate_list, role, batch, opt_start, opt_stop)
         looks, first_pass = [], {c.name: None for c in candidate_list}
-        method_stops = {"ss": None, "mv": None}
+        method_stops = {"ss": None, "delta": None}
         callback_stopped_at = None
         for look, proposals in enumerate(self.looks):
             stop = proposals // 2

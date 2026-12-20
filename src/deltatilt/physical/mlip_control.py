@@ -1,4 +1,3 @@
-"""A common pilot-fitted energy control for the two arms of the independent reference."""
 
 from dataclasses import dataclass
 
@@ -14,7 +13,6 @@ class FourSourceControl:
 
     @classmethod
     def fit(cls, source_log_weights, target_log_weights):
-        """All columns include the same Jacobian/proposal term, which cancels in the fit."""
         sources = np.asarray(source_log_weights, dtype=float)
         target = np.asarray(target_log_weights, dtype=float)
         if sources.shape != (*target.shape, 4) or target.size < 5:

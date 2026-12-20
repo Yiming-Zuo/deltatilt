@@ -297,7 +297,6 @@ def train(config: dict, run_dir, resume=False):
     if molecule == "chno":
         if not smoke and (manifest["smoke"] or manifest["sizes"] != {"train": 1900, "valid": 100}):
             raise ValueError("Expected formal CHNO splits")
-        # Each structure carries its own N² energy weight in the extxyz file.
         settings["energy_weight"] = 1.0
     elif not smoke and (manifest["sizes"]["train"], manifest["sizes"]["valid"]) != (expected_train, 50):
         raise ValueError("正式训练/验证样本量不符")

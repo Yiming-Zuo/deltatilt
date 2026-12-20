@@ -379,13 +379,6 @@ def warmstart_flow_on_domain(
     min_region_rate=0.10,
     probe_samples=1024,
 ):
-    """Deterministic dual-region MLE warm-start inside the frozen domain box.
-
-    Selects up to `max_seeds_per_region` legal seed conformers per region (C and O,
-    ordered by input priority such as ascending xTB energy) so the initial flow covers
-    both folded and open basins without diluting capacity across incompatible Z-matrix
-    dihedral branches. Does not modify domain bounds, masks, periodic flags, or box volume.
-    """
     started = time.perf_counter()
     ws_seed = int(flow.config.seed if seed is None else seed)
     rng = np.random.default_rng(ws_seed)
@@ -412,7 +405,6 @@ def warmstart_flow_on_domain(
 
     pre_legal, pre_regions = _probe()
 
-    # Collect legal physical seed conformers (priority-ordered conformers first, then reference_y)
     seed_ys = [np.asarray(domain.reference_y, dtype=np.float64).reshape(1, -1)]
     if seed_conformers_xyz is not None:
         xyz_arr = np.asarray(seed_conformers_xyz, dtype=np.float64)

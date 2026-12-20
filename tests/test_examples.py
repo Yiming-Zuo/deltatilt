@@ -14,7 +14,7 @@ def test_full_internal_coordinates_round_trip_and_cartesian_adapters():
     assert domain.dimension == 3 * domain.n_atoms - 6
     xyz = domain.to_cartesian(y)
     np.testing.assert_allclose(domain.from_cartesian(xyz), y, rtol=1e-13, atol=2e-14)
-    np.testing.assert_allclose(system.hf.evaluate(xyz), system.energy(y), rtol=1e-13, atol=2e-14)
+    np.testing.assert_allclose(system.dft.evaluate(xyz), system.energy(y), rtol=1e-13, atol=2e-14)
     for index, adapter in enumerate(system.source_adapters):
         np.testing.assert_allclose(adapter.evaluate(xyz), system.sources(y)[:, index], rtol=1e-13, atol=2e-14)
     expected = 2 * np.log(y[:, :3]).sum(axis=1) + np.log(np.sin(y[:, 3:5])).sum(axis=1)

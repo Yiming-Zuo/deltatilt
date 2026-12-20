@@ -24,7 +24,7 @@ from .runtime import json_value
 from .molecules import molecule_label
 
 
-METHODS = ("ss", "mv")
+METHODS = ("ss", "delta")
 PAPER_MOLECULES = ("F1", "F2", "F3", "F4")
 
 
@@ -189,7 +189,7 @@ def _collect(results, config):
             production = {b.get("batch"): b for b in group.get("production", [])}
             if len(production) != len(group.get("production", [])) or set(production)-set(range(batches)):
                 raise ValueError("生产批次重复或不属于冻结设计")
-            for method, decision_key in (("ss", "baseline"), ("mv", "multiview")):
+            for method, decision_key in (("ss", "baseline"), ("delta", "delta")):
                 adopted = decision.get(decision_key)
                 candidate = candidates.get(adopted, {})
                 k = candidate.get("k")
@@ -266,7 +266,7 @@ def _collect(results, config):
             values.append(value)
         method_summary["free_energy_risk"] = float(np.mean(values)) if values and all(v is not None for v in values) else None
     if all(method in summary.get("methods", {}) for method in METHODS):
-        numerator, denominator = (summary["methods"][method].get("free_energy_risk") for method in ("mv", "ss"))
+        numerator, denominator = (summary["methods"][method].get("free_energy_risk") for method in ("delta", "ss"))
         summary["ratios"]["free_energy_risk"] = numerator/denominator if numerator is not None and denominator is not None and denominator > 0 else None
     summary["risk_definitions"] = {"risk": "V_p = N Var(p_C_hat), primary gate",
                                    "free_energy_risk": "V_F = N Var(DeltaF_hat), (kcal/mol)^2; distinct from finite-sample free-energy MSE"}
@@ -397,15 +397,15 @@ def _risk_bounds(certificates, molecules, groups):
 def _risk_gate(intervals, bounds, *, paired_contrast=None):
     if intervals is None or bounds is None:
         return _missing("缺少实际采用状态的参考风险集合，或V0/Vmax/验证错误的全路径证书")
-    ss, mv = intervals["ss"], intervals["mv"]
-    if ss is None or mv is None:
+    ss, delta_arm = intervals["ss"], intervals["delta"]
+    if ss is None or delta_arm is None:
         return _missing("至少一个采用状态的风险集合未建立")
     base, maximum, epsilon = (bounds[k] for k in ("base_risk_upper", "candidate_risk_upper", "validation_error_probability"))
-    if np.any(ss[..., 0] > maximum) or np.any(mv[..., 0] > maximum):
+    if np.any(ss[..., 0] > maximum) or np.any(delta_arm[..., 0] > maximum):
         return {"status": "incompatible", "reason": "实际采用状态的参考风险集合超出全状态Vmax证书"}
     ss = np.stack((np.maximum(ss[..., 0], 0), np.minimum(ss[..., 1], maximum)), axis=-1)
-    mv = np.stack((np.maximum(mv[..., 0], 0), np.minimum(mv[..., 1], maximum)), axis=-1)
-    value = np.stack((mv[..., 0]-.8*ss[..., 1], mv[..., 1]-.8*ss[..., 0]), axis=-1)
+    delta_arm = np.stack((np.maximum(delta_arm[..., 0], 0), np.minimum(delta_arm[..., 1], maximum)), axis=-1)
+    value = np.stack((delta_arm[..., 0]-.8*ss[..., 1], delta_arm[..., 1]-.8*ss[..., 0]), axis=-1)
     if paired_contrast is not None:
         pc = np.asarray(paired_contrast, dtype=float)
         if pc.shape == value.shape and np.isfinite(pc).all():
@@ -426,7 +426,7 @@ def _risk_gate(intervals, bounds, *, paired_contrast=None):
             "upper_linear_contrast": upper, "lower_linear_contrast": lower,
             "denominator_lower": denominator, "ratio_threshold": .8, "independent_blocks": 20,
             "validation_tail_allowance": tail.tolist(), "delta": 1/360,
-            "contrast": "E[V_mv] - 0.8 E[V_ss], deployed states including fallbacks"}
+            "contrast": "E[V_delta] - 0.8 E[V_ss], deployed states including fallbacks"}
 
 
 def _full_array(molecules, groups, get_value):
@@ -546,7 +546,7 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
             original_constants = json.loads((stage / f"g{index}-production-constants.json").read_text(encoding="utf-8"))
             if group.get("decision") != original_decision or group.get("production_constants") != original_constants:
                 return _missing("constant_effect_panel_and_raw_group_mismatch", endpoint=endpoint, group=index)
-            chosen = group["decision"]["baseline" if method == "ss" else "multiview"]
+            chosen = group["decision"]["baseline" if method == "ss" else "delta"]
             candidate, actual = group["candidates"][chosen], entry["actual"]
             count = config["physical"]["production"] if endpoint == "equal_budget" else candidate.get("n_star")
             if (actual.get("name") != f"g{index}/{chosen}" or actual.get("alpha") != candidate.get("alpha")
@@ -563,7 +563,7 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
         settings = config["physical"]
         menu = [settings["production"]] if endpoint == "equal_budget" else settings["n_star_menu"]
         if (program.endpoint != endpoint or list(program.menu) != menu
-                or program.hf_queries_before_production != settings["calibration"] + settings["validation"]
+                or program.dft_queries_before_production != settings["calibration"] + settings["validation"]
                 or program.maximum_production_queries != max(settings["production"], *settings["n_star_menu"])):
             return _missing("constant_effect_program_configuration_mismatch", endpoint=endpoint)
         if program.calibration_contract is not None:
@@ -621,7 +621,6 @@ def _constant_effect_result(record, molecular_result, config, molecule, method, 
 def evaluate_panel(results: dict, config: dict, certificates=None):
 
     if config.get("physical",{}).get("inference_protocol")=="paired_delta_v2":
-        # An explicitly supplied historical certificate can replay only historical input records.
         archived = bool(results) and certificates is not None and all(
             "input_identity" in row.get("reference", {}) and "protocol" not in row["reference"]
             for row in results.values())
@@ -670,7 +669,7 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
     for method in METHODS:
         def get_risk(m, g, a=method):
             group = groups_index[(m, g)]
-            k = group["candidates"][group["decision"]["baseline" if a == "ss" else "multiview"]]["k"]
+            k = group["candidates"][group["decision"]["baseline" if a == "ss" else "delta"]]["k"]
             value, reason = _risk_interval(results[m]["reference"], f"g{g}/{a}", k, with_reason=True)
             if reason is not None:
                 risk_issues[f"{m}/g{g}/{a}"] = reason
@@ -678,19 +677,19 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
         risk[method], missing_risk[method] = _full_array(molecules, groups, get_risk)
         free_risk_intervals[method], _ = _full_array(molecules, groups,
             lambda m, g, a=method: _risk_interval(results[m]["reference"], f"g{g}/{a}",
-                groups_index[(m, g)]["candidates"][groups_index[(m, g)]["decision"]["baseline" if a == "ss" else "multiview"]]["k"],
+                groups_index[(m, g)]["candidates"][groups_index[(m, g)]["decision"]["baseline" if a == "ss" else "delta"]]["k"],
                 observable="free_energy", rt=float(config.get("rt_kcal_mol", .59616))))
         mse512[method], _ = _full_array(molecules, groups,
             lambda m, g, a=method: _conditional_interval(results[m]["reference"], f"g{g}/{a}", 512, "population_mse"))
         def star_interval(m, g, field, a=method):
             group = groups_index[(m, g)]
-            candidate = group["candidates"][group["decision"]["baseline" if a == "ss" else "multiview"]]
+            candidate = group["candidates"][group["decision"]["baseline" if a == "ss" else "delta"]]
             return _conditional_interval(results[m]["reference"], f"g{g}/{a}", candidate.get("n_star"), field)
         mse_star[method], _ = _full_array(molecules, groups, lambda m, g: star_interval(m, g, "population_mse"))
         bias_star[method], _ = _full_array(molecules, groups, lambda m, g: star_interval(m, g, "free_energy_bias"))
     risk_bounds = _risk_bounds(cert, molecules, groups)
     paired_risk_array = None
-    if risk["ss"] is not None and risk["mv"] is not None:
+    if risk["ss"] is not None and risk["delta"] is not None:
         paired_rows = []
         paired_ok = True
         rt_val = float(config.get("rt_kcal_mol", .59616))
@@ -698,14 +697,14 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
             specs = []
             for g in range(groups):
                 grp = groups_index[(m, g)]
-                b_name, mv_name = grp["decision"]["baseline"], grp["decision"]["multiview"]
+                b_name, delta_name = grp["decision"]["baseline"], grp["decision"]["delta"]
                 specs.append({
                     "group": g,
                     "k_ss": int(grp["candidates"][b_name]["k"]),
-                    "k_mv": int(grp["candidates"][mv_name]["k"]),
-                    "same_state": (b_name == mv_name),
+                    "k_delta": int(grp["candidates"][delta_name]["k"]),
+                    "same_state": (b_name == delta_name),
                     "ss_id": f"g{g}/ss",
-                    "mv_id": f"g{g}/mv",
+                    "delta_id": f"g{g}/delta",
                 })
             mol_pr = paired_risk_contrast_bounds(results[m]["reference"], specs, ratio_threshold=.8, rt=rt_val)
             if mol_pr.get("status") != "ok":
@@ -718,7 +717,7 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
     envelope = cert.get("functional_bounds", {})
     valid_envelope = _scope_valid(envelope)
     contrast = None if any(mse512[a] is None for a in METHODS) else np.stack(
-        (mse512["mv"][..., 0]-mse512["ss"][..., 1], mse512["mv"][..., 1]-mse512["ss"][..., 0]), axis=-1)
+        (mse512["delta"][..., 0]-mse512["ss"][..., 1], mse512["delta"][..., 1]-mse512["ss"][..., 0]), axis=-1)
     gates["mse512_ratio"] = _linear_gate(contrast,
         _broadcast_bound(envelope.get("mse512_difference_lower") if valid_envelope else None, molecules, groups, default=-1.),
         _broadcast_bound(envelope.get("mse512_difference_upper") if valid_envelope else None, molecules, groups, default=1.),
@@ -805,7 +804,6 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
         halfwidth_gates=gates["expected_halfwidth"],
         cost_gate=gates["equal_precision_cost"],
     )
-    # Layer B formal independent-group one-sided betting gates fed by Layer A per-group outer envelopes over C_ref
     group_envelopes = per_group_reference_envelopes(results, records, groups_index, config)
     realized_formal = {
         "risk_ratio": gates["risk_ratio"],
@@ -866,7 +864,7 @@ def evaluate_panel(results: dict, config: dict, certificates=None):
         )) else "undecided")
     )
     realized_formal["status"] = realized_formal_status
-    realized_formal["scope"] = "simulated_world_side_diagnostic_only"
+    realized_formal["scope"] = "panel_side_diagnostic_only"
     realized_formal["substitutes_for_formal_panel_status"] = False
     realized_formal["cannot_promote_primary_package"] = True
     return json_value({"status": status, "point_summary": summary, "gates": gates,
@@ -906,27 +904,27 @@ def _reference_endpoint_stability(results, records, gates, molecules, groups, ba
         ss_vals = [_number(r.get("p512")) for r in records
                    if r["molecule"] == molecule and r["method"] == "ss"
                    and r.get("endpoint_status", {}).get("equal_budget") == "complete"]
-        mv_vals = [_number(r.get("p512")) for r in records
-                   if r["molecule"] == molecule and r["method"] == "mv"
+        delta_vals = [_number(r.get("p512")) for r in records
+                   if r["molecule"] == molecule and r["method"] == "delta"
                    and r.get("endpoint_status", {}).get("equal_budget") == "complete"]
         ss_complete = len(ss_vals) == expected_n and all(v is not None for v in ss_vals)
-        mv_complete = len(mv_vals) == expected_n and all(v is not None for v in mv_vals)
+        delta_complete = len(delta_vals) == expected_n and all(v is not None for v in delta_vals)
         emp_min_mse = None
         emp_mse_fraction = None
         emp_mse_5pct_passed = None
-        if ss_complete and mv_complete and p_pt is not None and low is not None and high is not None and low <= high:
+        if ss_complete and delta_complete and p_pt is not None and low is not None and high is not None and low <= high:
             ss_arr = np.asarray(ss_vals, dtype=float)
-            mv_arr = np.asarray(mv_vals, dtype=float)
+            delta_arr = np.asarray(delta_vals, dtype=float)
             mse_ss = float(np.mean((ss_arr - p_pt) ** 2))
-            mse_mv = float(np.mean((mv_arr - p_pt) ** 2))
-            emp_min_mse = min(mse_ss, mse_mv)
+            mse_delta = float(np.mean((delta_arr - p_pt) ** 2))
+            emp_min_mse = min(mse_ss, mse_delta)
             radius = max(abs(p_pt - low), abs(high - p_pt))
             if emp_min_mse > 0:
                 emp_mse_fraction = float((radius ** 2) / emp_min_mse)
                 emp_mse_5pct_passed = bool(emp_mse_fraction <= 0.05)
             else:
                 emp_mse_5pct_passed = bool(radius == 0.0)
-            panel_data.append((ss_arr, mv_arr, low, high))
+            panel_data.append((ss_arr, delta_arr, low, high))
         per_molecule[molecule] = {
             "reference_status": ref.get("status"),
             "fallback_passed": precision.get("fallback_passed"),
@@ -942,12 +940,12 @@ def _reference_endpoint_stability(results, records, gates, molecules, groups, ba
     if len(panel_data) == len(molecules) and panel_data:
         def _eval_bound(r, *, maximize):
             total = 0.0
-            for ss_arr, mv_arr, lo, hi in panel_data:
+            for ss_arr, delta_arr, lo, hi in panel_data:
                 pts = [lo, hi]
                 if (maximize and r > 1.0) or ((not maximize) and r < 1.0):
-                    crit = (float(np.mean(mv_arr)) - r * float(np.mean(ss_arr))) / (1.0 - r)
+                    crit = (float(np.mean(delta_arr)) - r * float(np.mean(ss_arr))) / (1.0 - r)
                     pts.append(float(np.clip(crit, lo, hi)))
-                vals = [float(np.mean((mv_arr - x) ** 2)) - r * float(np.mean((ss_arr - x) ** 2)) for x in pts]
+                vals = [float(np.mean((delta_arr - x) ** 2)) - r * float(np.mean((ss_arr - x) ** 2)) for x in pts]
                 total += max(vals) if maximize else min(vals)
             return total
 
@@ -1006,10 +1004,10 @@ def _reference_endpoint_stability(results, records, gates, molecules, groups, ba
 def reference_extension_candidates(results, inference, config):
     settings = config.get("physical", {})
     if inference.get("protocol")=="paired_delta_v2":
-        prefixes=settings["reference_hf_prefixes"]
+        prefixes=settings["reference_dft_prefixes"]
         return {m:next(x for x in prefixes if x>n) for m,n in inference.get("needs_reference",{}).items() if n<max(prefixes)}
-    raw_prefixes = settings.get("reference_hf_prefixes")
-    prefixes = [int(x) for x in raw_prefixes] if raw_prefixes is not None else [int(settings.get("reference_hf", 512))]
+    raw_prefixes = settings.get("reference_dft_prefixes")
+    prefixes = [int(x) for x in raw_prefixes] if raw_prefixes is not None else [int(settings.get("reference_dft", 512))]
     if len(prefixes) <= 1:
         return {}
     gates = inference.get("gates", {})
@@ -1047,7 +1045,7 @@ def reference_extension_candidates(results, inference, config):
         )
         if not mol_needs_extension:
             continue
-        current = int(ref.get("n_hf") or 0)
+        current = int(ref.get("n_dft") or 0)
         if current < prefixes[-1]:
             next_prefix = next((p for p in prefixes if p > current), None)
             if next_prefix is not None:

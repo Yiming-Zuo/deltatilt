@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .config import effective_hf_config, resolve_path, validate_physical_config
+from .config import effective_dft_config, resolve_path, validate_physical_config
 from .molecules import molecule_id, molecule_label
 from .queries import CandidateFeatures, QueryRunner
 from .runtime import RunError, RunStore, atomic_json, atomic_npz, random_stream
@@ -60,7 +60,7 @@ def _scheduled_wall(times, workers):
 
 
 class PhysicalWorkflow:
-    def __init__(self, config, output_dir, molecule, domain, flow, sources, hf, control, *,
+    def __init__(self, config, output_dir, molecule, domain, flow, sources, dft, control, *,
                  setup_report=None, analytic_certificate=None, resume=False, progress=None):
         molecule = molecule_id(molecule, allow_unknown=True)
         validate_physical_config(config)
@@ -71,19 +71,19 @@ class PhysicalWorkflow:
         self.use_delta = self.settings.get("inference_protocol") == "paired_delta_v2"
         self.code = int(molecule[1:]) if molecule.startswith("F") else 901
         self.domain, self.flow = domain, flow
-        hf_cfg = effective_hf_config(config, molecule)
-        hf_backend = hf_cfg.get("backend", "psi4")
-        if hasattr(hf, "system"):
+        dft_cfg = effective_dft_config(config, molecule)
+        dft_backend = dft_cfg.get("backend", "psi4")
+        if hasattr(dft, "system"):
             self.target_identity = {"kind": "controlled_engineering_fixture", "rt_kcal_mol": config["rt_kcal_mol"],
-                                    "coefficients": hf.system.target_coefficients.tolist()}
+                                    "coefficients": dft.system.target_coefficients.tolist()}
         else:
-            tight = bool(hf_cfg.get("tight", False))
-            self.target_identity = {"method": "wb97m-d3bj", "basis": "def2-tzvppd", "version": hf_cfg["version"],
+            tight = bool(dft_cfg.get("tight", False))
+            self.target_identity = {"method": "wb97m-d3bj", "basis": "def2-tzvppd", "version": dft_cfg["version"],
                                     "temperature_kelvin": config["temperature_kelvin"], "rt_kcal_mol": config["rt_kcal_mol"],
                                     "charge": 0, "multiplicity": 1, "tight_numerical_settings": tight}
-            if hf_backend != "psi4":
-                self.target_identity.update(backend=hf_backend,
-                                            auxbasis=hf_cfg.get("auxbasis", "def2-universal-jkfit"),
+            if dft_backend != "psi4":
+                self.target_identity.update(backend=dft_backend,
+                                            auxbasis=dft_cfg.get("auxbasis", "def2-universal-jkfit"),
                                             grid=[175, 974] if tight else [99, 590])
         self.base = FrozenBase(flow, domain)
         self.certificate_inputs = {}
@@ -98,7 +98,7 @@ class PhysicalWorkflow:
                                          "domain": getattr(domain, "record", None), "flow": flow.artifact_identity(),
                                          "target_identity": self.target_identity, "certificate_inputs": self.certificate_inputs})
         try:
-            self.queries = QueryRunner(domain, sources, hf, control, Path(output_dir) / "queries", self.store.costs,
+            self.queries = QueryRunner(domain, sources, dft, control, Path(output_dir) / "queries", self.store.costs,
                                        rt=config["rt_kcal_mol"])
             self.queries.target_identity = self.target_identity
         except BaseException:
@@ -148,12 +148,12 @@ class PhysicalWorkflow:
             counters.append(batch.counters)
         y, identifiers = np.concatenate(rows), np.concatenate(ids)
         source = self.queries.source_query(y, identifiers, role)
-        raw_hf, log_f, report = self.queries.hf_values(y, role=role, establish_anchor=role == "calibration")
+        raw_dft, log_f, report = self.queries.dft_values(y, role=role, establish_anchor=role == "calibration")
         data = CalibrationData(y, self.domain.region(y), log_f, self.base.log_pre(y),
             self.domain.log_jacobian(y), np.column_stack([source[i] for i in range(4)]), identifiers, role)
         path = self.directory / f"g{group}" / f"{role}.npz"
-        save_data(path, data, hf_kcal_mol=raw_hf)
-        atomic_json(path.with_suffix(".json"), {"role": role, "sampling": counters, "hf": report})
+        save_data(path, data, dft_kcal_mol=raw_dft)
+        atomic_json(path.with_suffix(".json"), {"role": role, "sampling": counters, "dft": report})
         return {"data": str(path), "queries": count, "role": role}
 
     def _range_certificate(self):
@@ -163,15 +163,15 @@ class PhysicalWorkflow:
         if item.get("domain") != getattr(self.domain, "record", None):
             raise RunError("range_domain_changed", "范围证书必须绑定当前完整域与flow状态")
         if item.get("target_identity") != self.target_identity:
-            raise RunError("range_target_changed", "范围证书对应的HF目标、温度或数值设置不一致")
+            raise RunError("range_target_changed", "范围证书对应的DFT目标、温度或数值设置不一致")
         if "flow_specification" in item and item["flow_specification"] != self.flow.specification():
             raise RunError("range_flow_changed", "范围证书对应的flow结构不一致")
         if item.get("flow_artifact") != self.flow.artifact_identity():
             raise RunError("range_flow_weights_changed", "范围证书未绑定当前实际flow权重")
         bounds = np.asarray(item["log_v_bounds"], float)
         if item.get("absolute_energy_zero"):
-            bounds = bounds + self.queries.anchor["hf_kcal_mol"] / self.config["rt_kcal_mol"]
-        elif item.get("energy_anchor_kcal_mol") != self.queries.anchor["hf_kcal_mol"]:
+            bounds = bounds + self.queries.anchor["dft_kcal_mol"] / self.config["rt_kcal_mol"]
+        elif item.get("energy_anchor_kcal_mol") != self.queries.anchor["dft_kcal_mol"]:
             raise RunError("range_anchor_changed", "范围证书需换算到当前统一能量零点")
         return WeightRangeCertificate(bounds, item["certificate_id"], item["provenance"])
 
@@ -215,7 +215,7 @@ class PhysicalWorkflow:
         if item.get("domain") != self.domain.record or item.get("flow_artifact") != self.flow.artifact_identity():
             raise RunError("regional_law_identity_changed", "区域律证书未绑定当前实际域与flow")
         if item.get("target_identity") != self.target_identity:
-            raise RunError("regional_law_target_changed", "区域律证书对应另一HF目标或温度")
+            raise RunError("regional_law_target_changed", "区域律证书对应另一DFT目标或温度")
         if self.molecule in REGIONAL_AMPLITUDES and tuple(item["amplitudes"]) != REGIONAL_AMPLITUDES[self.molecule]:
             raise RunError("regional_law_amplitudes_changed", "确认分子的区域律振幅与固定参数不一致")
         law = IndependentUniformLogLaw(tuple(item["amplitudes"]), item["certificate_id"], item["provenance"],
@@ -368,7 +368,7 @@ class PhysicalWorkflow:
                 from .physical.paired_delta import deployment_decision, validation as paired_validate
                 with np.load(val_constants["bank_file"],allow_pickle=False) as bank:
                     names=bank["names"].tolist()
-                    missing = [n for n in ("base", "ss", "mv") if n not in names
+                    missing = [n for n in ("base", "ss", "delta") if n not in names
                                or not val_constants["certificates"].get(n, {}).get("point_gate")]
                     if missing:
                         return {"status": "unresolved", "reason": "missing_state", "missing": missing}
@@ -382,7 +382,7 @@ class PhysicalWorkflow:
                         return ans,time.perf_counter()-tic
                     try:
                         _, ss_time = assess(["base", "ss"], paired_validate)
-                        result, mv_time = assess(["base", "ss", "mv"], deployment_decision)
+                        result, delta_time = assess(["base", "ss", "delta"], deployment_decision)
                     except (ValueError, FloatingPointError, OverflowError) as exc:
                         return {"status": "unresolved", "reason": "bound_unavailable", "detail": str(exc)}
                     if result["status"] == "unresolved":
@@ -396,8 +396,8 @@ class PhysicalWorkflow:
                             base_cert["log_ratio_variance"],rt=self.config["rt_kcal_mol"])
 
                 result.update(status="ok",baseline_adopted=result["baseline"]=="ss",
-                    multiview_adopted=result["multiview"]=="mv",constant_point_gate=True,
-                    timing_seconds={"ss":ss_time,"mv":mv_time})
+                    delta_adopted=result["delta"]=="delta",constant_point_gate=True,
+                    timing_seconds={"ss":ss_time,"delta":delta_time})
                 return result
             certificate = self._range_certificate()
             certs = val_constants["certificates"]
@@ -410,8 +410,8 @@ class PhysicalWorkflow:
             shared_time = measured.get("common", 0.0) + measured.get("raw_I", 0.0) + result.get("decision_common_seconds", 0.0)
             per = measured.get("per_candidate", {})
             ss_time = shared_time + per.get("base", 0.0) + per.get("ss", 0.0) + comparisons.get("ss_vs_base", 0.0)
-            result["timing_seconds"] = {"ss": ss_time, "mv": ss_time + per.get("mv", 0.0)
-                + sum(value for name, value in comparisons.items() if name.startswith("mv_vs_"))}
+            result["timing_seconds"] = {"ss": ss_time, "delta": ss_time + per.get("delta", 0.0)
+                + sum(value for name, value in comparisons.items() if name.startswith("delta_vs_"))}
             result["constant_point_gate"] = val_constants["point_gate"]
             if not val_constants["point_gate"]:
                 result["formal_precision_status"] = "constant_precision_unresolved"
@@ -420,14 +420,14 @@ class PhysicalWorkflow:
         if self.use_delta and decision.get("status") == "unresolved":
             return {"group": group, "status": "unresolved", "adoption": decision,
                     "production": [], "failure_retained": True}
-        used_candidates = {name: candidates[name] for name in ("base", "ss", "mv")
-                           if name in {decision["baseline"], decision["multiview"]}}
+        used_candidates = {name: candidates[name] for name in ("base", "ss", "delta")
+                           if name in {decision["baseline"], decision["delta"]}}
         production_constants = self._stage(f"g{group}-production-constants", lambda: banks.evaluate(used_candidates, "production_bank",
-            method_requirements={"ss": {decision["baseline"]}, "mv": {decision["multiview"]}}),
+            method_requirements={"ss": {decision["baseline"]}, "delta": {decision["delta"]}}),
                                           (f"g{group}-adoption",))
         def anchored_intervals():
             anchors = {}
-            for method, chosen in (("ss", decision["baseline"]), ("mv", decision["multiview"])):
+            for method, chosen in (("ss", decision["baseline"]), ("delta", decision["delta"])):
                 start = time.perf_counter()
                 candidate = candidates[chosen]
                 interval = self._deployment_interval(group, candidate,
@@ -470,7 +470,7 @@ class PhysicalWorkflow:
                     boxes, self.progress), (f"g{group}-freeze",))
         if self.settings.get("budget_comparators", False):
             from .physical.comparators import run_comparators
-            selected = decision["multiview"]
+            selected = decision["delta"]
             for batch, row in enumerate(production):
                 row["comparators"] = self._stage(
                     f"g{group}-comparators-{batch}",
@@ -478,13 +478,13 @@ class PhysicalWorkflow:
                         self, group, batch, calibration, validation, dictionary, candidates[selected],
                         val_constants["certificates"]["base"]["estimates"],
                         production_constants["certificates"][selected]["estimates"],
-                        row["methods"]["mv"]["data"]),
+                        row["methods"]["delta"]["data"]),
                     (f"g{group}-production-{batch}",))
         self._group_results.append(result)
         return result
 
     def _production(self, group, batch, dictionary, candidates, decision, constants, reuse_inputs=None):
-        deployed = {"ss": candidates[decision["baseline"]], "mv": candidates[decision["multiview"]]}
+        deployed = {"ss": candidates[decision["baseline"]], "delta": candidates[decision["delta"]]}
         prefixes = {}
         for method, candidate in deployed.items():
             requested = {self.settings["production"], candidate.n_star}
@@ -512,7 +512,7 @@ class PhysicalWorkflow:
             else:
                 try:
                     pair = coupled_regional_sample(self.base, functions["ss"], deployed["ss"].alpha, requested["ss"],
-                        functions["mv"], deployed["mv"].alpha, requested["mv"], region, rng,
+                        functions["delta"], deployed["delta"].alpha, requested["delta"], region, rng,
                         max_proposals=self.config["limits"]["max_rejection_proposals"], chunk_size=256,
                         start_id=region * 10 ** 10, stream_id=f"{self.molecule}/g{group}/b{batch}/R{region}/{PRODUCTION_RNG_SCHEME}")
                 except SamplerFailed as error:
@@ -522,8 +522,8 @@ class PhysicalWorkflow:
                     sampling_failures.append({"region": region, "error": str(error),
                         "methods": {method: {"status": sample.status, "failure": sample.failure,
                                               "accepted": len(sample.y), "requested": sample.requested}
-                                    for method, sample in zip(("ss", "mv"), pair)}})
-            for method, sample in zip(("ss", "mv"), pair):
+                                    for method, sample in zip(("ss", "delta"), pair)}})
+            for method, sample in zip(("ss", "delta"), pair):
                 regional[method][region] = sample
                 atomic_npz(self.directory / f"g{group}" / f"production-{batch}-{method}-region{region}-accepted.npz",
                     y=sample.y, sample_ids=sample.ids)
@@ -541,15 +541,15 @@ class PhysicalWorkflow:
                 ids[rows] = regional[method][region].ids[:int(rows.sum())]
             ordered[method] = (y, ids, regions, available)
 
-        all_y = np.concatenate([ordered[method][0] for method in ("ss", "mv")])
+        all_y = np.concatenate([ordered[method][0] for method in ("ss", "delta")])
         if len(all_y):
-            raw_hf, all_log_f, report = self.queries.hf_values(all_y, role=f"production/g{group}/b{batch}", allow_partial=True)
+            raw_dft, all_log_f, report = self.queries.dft_values(all_y, role=f"production/g{group}/b{batch}", allow_partial=True)
         else:
-            raw_hf, all_log_f = np.empty(0), np.empty(0)
+            raw_dft, all_log_f = np.empty(0), np.empty(0)
             report = {"queries": [], "executed_calls": 0, "batch_wall_seconds": 0.0,
                       "reason": "no_complete_frozen_prefix_available"}
         geometry_keys = self.queries.geometry_ids(self.domain.to_cartesian(all_y))
-        energies = {key: (raw, logf) for key, raw, logf in zip(geometry_keys, raw_hf, all_log_f)}
+        energies = {key: (raw, logf) for key, raw, logf in zip(geometry_keys, raw_dft, all_log_f)}
         query_times = {row["query_id"]: row["wall_seconds"] for row in report.get("queries", [])}
         results = {}
         for method, candidate in deployed.items():
@@ -564,8 +564,8 @@ class PhysicalWorkflow:
                     if stopped is not None else constants["certificates"][candidate.name])
             path = self.directory / f"g{group}" / f"production-{batch}-{method}.npz"
             atomic_npz(path, y=y, sample_ids=ids, region=regions, log_f=log_f, log_pre=log_pre,
-                       phi=phi, alpha=candidate.alpha, hf_kcal_mol=np.asarray([energies[key][0] for key in keys]),
-                       hf_success=np.isfinite(log_f))
+                       phi=phi, alpha=candidate.alpha, dft_kcal_mol=np.asarray([energies[key][0] for key in keys]),
+                       dft_success=np.isfinite(log_f))
             endpoints = {}
             schedule = {"equal_budget": self.settings["production"], "equal_precision": candidate.n_star}
             if reuse_inputs and self.settings.get("extended_trajectories"):
@@ -579,7 +579,7 @@ class PhysicalWorkflow:
                         "available_balanced_prefix": available, "failure_retained": True}
                     continue
                 if not np.isfinite(log_f[:prefix]).all():
-                    endpoints[endpoint] = {"status": "failed", "n": prefix, "reason": "hf_failure_in_frozen_prefix",
+                    endpoints[endpoint] = {"status": "failed", "n": prefix, "reason": "dft_failure_in_frozen_prefix",
                         "failed_query_ids": [keys[i] for i in np.flatnonzero(~np.isfinite(log_f[:prefix]))],
                         "failure_retained": True}
                     continue
@@ -594,11 +594,11 @@ class PhysicalWorkflow:
                 postprocess_seconds += anchor_record[method]["seconds"]
                 timing = [prefix_sampling_cost(regional[method][region], int(np.sum(regions[:prefix] == region))) for region in (0, 1)]
 
-                hf_wall = _scheduled_wall([query_times[key] for key in keys[:prefix]], getattr(getattr(self.queries.hf, "config", None), "workers", 1))
+                dft_wall = _scheduled_wall([query_times[key] for key in keys[:prefix]], getattr(getattr(self.queries.dft, "config", None), "workers", 1))
                 endpoints[endpoint] = {"status": "complete", "n": prefix, "estimate": estimate, "interval": interval,
-                    "sampling_cost": timing, "hf_schedule_replay_seconds": hf_wall,
+                    "sampling_cost": timing, "dft_schedule_replay_seconds": dft_wall,
                     "postprocess_seconds": postprocess_seconds,
-                    "hf_query_ids": keys[:prefix], "hf_workers": getattr(getattr(self.queries.hf, "config", None), "workers", 1),
+                    "dft_query_ids": keys[:prefix], "dft_workers": getattr(getattr(self.queries.dft, "config", None), "workers", 1),
                     "timing_status": "reconstructed_from_measured_events_requires_run_certificate",
                     "extra_study_points": n - prefix}
             results[method] = {"candidate": candidate.name, "quota_k": candidate.k, "n_star": candidate.n_star,
@@ -623,7 +623,7 @@ class PhysicalWorkflow:
         complete = all(endpoint["status"] != "failed" for method in results.values() for endpoint in method["endpoints"].values())
         anchors = json.loads((self.directory / "stages" / f"g{group}-deployment-anchors.json").read_text())
         return {"status": "complete" if complete else "partially_failed", "group": group, "batch": batch, "methods": results,
-                "hf_report": report, "shared_hf_geometries": len(all_y) - len(set(geometry_keys)),
+                "dft_report": report, "shared_dft_geometries": len(all_y) - len(set(geometry_keys)),
                 "paired_dependency_retained": True, "production_rng_scheme": PRODUCTION_RNG_SCHEME,
                 "sampling_failures": sampling_failures, "stored_fallback_intervals": anchors}
 
@@ -664,13 +664,13 @@ class PhysicalWorkflow:
         finally:
             self.close()
 
-    def _reference(self, *, min_hf_points=None):
+    def _reference(self, *, min_dft_points=None):
         from .reference_workflow import run_reference
         states, diagnostics = [], []
         for group in self._group_results:
             dictionary = Dictionary.from_dict(group["dictionary"])
             candidates = {k: Candidate.from_dict(v) for k, v in group["candidates"].items()}
-            for method, decision_key in (("ss", "baseline"), ("mv", "multiview")):
+            for method, decision_key in (("ss", "baseline"), ("delta", "delta")):
                 candidate = candidates[group["decision"][decision_key]]
                 function = CandidateFeatures(candidate, dictionary, self.base, self.queries, "reference_sources")
                 bank = group["production_constants"]
@@ -694,7 +694,7 @@ class PhysicalWorkflow:
         reference_settings = dict(self.settings)
         if self.use_delta:
             from .delta_molecular import molecular_reference
-            return molecular_reference(self,states,diagnostics,min_hf_points=min_hf_points)
+            return molecular_reference(self,states,diagnostics,min_dft_points=min_dft_points)
         reference_settings["max_rejection_proposals"] = self.config["limits"]["max_rejection_proposals"]
         if "reference_ranges" in self.certificate_inputs:
             reference_settings["reference_ranges"] = self.certificate_inputs["reference_ranges"]
@@ -702,9 +702,9 @@ class PhysicalWorkflow:
             self.seed, molecule_code=self.code, progress=self.progress,
             base_mass=self._group_results[0]["calibration_constants"]["certificates"]["base"],
             interior_boxes=json.loads((self.directory / "g0" / "interior_boxes.json").read_text(encoding="utf-8")),
-            diagnostics=diagnostics, min_hf_points=min_hf_points)
+            diagnostics=diagnostics, min_dft_points=min_dft_points)
 
-    def extend_reference(self, min_hf_points):
+    def extend_reference(self, min_dft_points):
         try:
             result_path = self.directory / "result.json"
             if not result_path.exists():
@@ -716,10 +716,10 @@ class PhysicalWorkflow:
             ]
             if len(self._group_results) != self.settings["groups"]:
                 raise RunError("frozen_groups_incomplete", "冻结候选组不完整，无法扩增参考样本")
-            target_n = int(min_hf_points)
+            target_n = int(min_dft_points)
             updated_ref = self._stage(
                 f"common-reference-{target_n}",
-                lambda: self._reference(min_hf_points=target_n),
+                lambda: self._reference(min_dft_points=target_n),
                 ("common-reference",),
             )
             atomic_json(self.directory / "stages" / "common-reference.json", updated_ref)

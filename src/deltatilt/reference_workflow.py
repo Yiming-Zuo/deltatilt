@@ -101,7 +101,7 @@ def _mass_bank(base, queries, out, settings, seed, molecule_code, progress):
         atomic_npz(path, y=y, valid=valid, residual=residual,
                    rng_after=np.asarray(json.dumps(rng.bit_generator.state)))
         queries.ledger.record(f"reference/{name}", "reference_constant_sampling", sampling_seconds,
-                              details={"points": count, "wide": False, "chunk": start, "queries_hf": 0})
+                              details={"points": count, "wide": False, "chunk": start, "queries_dft": 0})
         residuals.append(residual)
     residual = np.concatenate(residuals)
     allocation = float(settings.get("inference", {}).get("constant_delta", 1/360)) / 8
@@ -112,7 +112,7 @@ def _mass_bank(base, queries, out, settings, seed, molecule_code, progress):
     result = {"estimate": estimate, "bounds": [max(0., low), min(1., high)],
               "status": interval.status if estimate > 0 and low > 0 else "nonpositive_mass_lower_bound",
               "points": n, "known_control_mass": "0", "stream": name,
-              "delta": allocation, "purpose": "independent_geometric_mass_no_hf"}
+              "delta": allocation, "purpose": "independent_geometric_mass_no_dft"}
     if estimate <= 0:
         raise RunError("reference_mass_unresolved", f"{name}点质量非正，不能伪造参考密度")
     atomic_json(result_path, result)
@@ -195,7 +195,7 @@ def _raw_integrands(base, data, states, adopted, base_mass, log_f_key, which="po
     return values, labels
 
 
-def _chunk_queries(base, mixture, states, queries, directory, count, role, rng, *, hf_count,
+def _chunk_queries(base, mixture, states, queries, directory, count, role, rng, *, dft_count,
                    chunk_size, max_proposals, progress, control_mode="cv"):
     if control_mode not in ("off", "pilot_fallback", "cv", "pilot_strict"):
         raise ValueError("未知参考控制失败策略")
@@ -261,52 +261,52 @@ def _chunk_queries(base, mixture, states, queries, directory, count, role, rng, 
                 atomic_json(meta_path, meta)
             except Exception as error:
                 failure = {"role": role, "chunk": start, "chunk_size": size, "exception": type(error).__name__, "reason": str(error),
-                           "failed_control_not_imputed": True, "hf_samples_unchanged": True,
+                           "failed_control_not_imputed": True, "dft_samples_unchanged": True,
                            "rule": "freeze_importance_before_main_reference" if control_mode == "pilot_fallback"
-                                   else "complete_fixed_hf_direct_diagnostic_cv_unresolved"}
+                                   else "complete_fixed_dft_direct_diagnostic_cv_unresolved"}
                 atomic_json(control_failure, failure)
                 meta["control_failure"] = failure
                 atomic_json(meta_path, meta)
                 if control_mode == "pilot_strict":
                     raise
-        local_hf = max(0, min(size, hf_count - start))
-        existing_hf = len(data["hf_kcal_mol"]) if "hf_kcal_mol" in data else 0
-        if existing_hf > size:
-            raise RunError("reference_chunk_corrupted", "已保存HF点数超出chunk长度")
-        if local_hf > existing_hf:
-            progress(f"{role} HF {start + local_hf}/{hf_count}")
-            values, log_f, report = queries.hf_values(y[existing_hf:local_hf], role=f"{role}/hf")
-            if existing_hf:
-                data["hf_kcal_mol"] = np.concatenate([data["hf_kcal_mol"], values])
-                data["hf_log_f"] = np.concatenate([data["hf_log_f"], log_f])
-                meta["hf_extensions"] = [*meta.get("hf_extensions", []), report]
+        local_dft = max(0, min(size, dft_count - start))
+        existing_dft = len(data["dft_kcal_mol"]) if "dft_kcal_mol" in data else 0
+        if existing_dft > size:
+            raise RunError("reference_chunk_corrupted", "已保存DFT点数超出chunk长度")
+        if local_dft > existing_dft:
+            progress(f"{role} DFT {start + local_dft}/{dft_count}")
+            values, log_f, report = queries.dft_values(y[existing_dft:local_dft], role=f"{role}/dft")
+            if existing_dft:
+                data["dft_kcal_mol"] = np.concatenate([data["dft_kcal_mol"], values])
+                data["dft_log_f"] = np.concatenate([data["dft_log_f"], log_f])
+                meta["dft_extensions"] = [*meta.get("dft_extensions", []), report]
             else:
-                data["hf_kcal_mol"], data["hf_log_f"] = values, log_f
-                meta["hf"] = report
+                data["dft_kcal_mol"], data["dft_log_f"] = values, log_f
+                meta["dft"] = report
             atomic_npz(path, **data)
             atomic_json(meta_path, meta)
         chunks.append(path)
         if control_mode == "cv" and control_failure.exists():
             failure = json.loads(control_failure.read_text(encoding="utf-8"))
-            stop = max(hf_count, failure["chunk"]+failure["chunk_size"])
+            stop = max(dft_count, failure["chunk"]+failure["chunk_size"])
             if start+size >= stop:
                 break
     return chunks
 
 
-def _load_chunks(paths, *, hf_only=False, max_rows=None):
+def _load_chunks(paths, *, dft_only=False, max_rows=None):
     blocks = []
     for path in paths:
         with np.load(path, allow_pickle=False) as saved:
-            rows = len(saved["hf_log_f"]) if hf_only and "hf_log_f" in saved else (0 if hf_only else len(saved["y"]))
+            rows = len(saved["dft_log_f"]) if dft_only and "dft_log_f" in saved else (0 if dft_only else len(saved["y"]))
             if rows == 0:
                 continue
             keys = ("y", "source_u", "region", "log_pre", "log_jacobian", "tilt")
             block = {key: saved[key][:rows] for key in keys}
             if "control_log_f" in saved:
                 block["control_log_f"] = saved["control_log_f"][:rows]
-            if hf_only:
-                block["hf_log_f"] = saved["hf_log_f"]
+            if dft_only:
+                block["dft_log_f"] = saved["dft_log_f"]
             blocks.append(block)
     if not blocks:
         raise RunError("reference_empty", "参考数据为空")
@@ -314,8 +314,8 @@ def _load_chunks(paths, *, hf_only=False, max_rows=None):
     combined = {key: np.concatenate([block[key] for block in blocks]) for key in common}
     if max_rows is not None:
         total = len(combined["y"])
-        if hf_only and total < max_rows:
-            raise RunError("reference_prefix_incomplete", f"已保存HF样本不足预定前缀：{total} < {max_rows}")
+        if dft_only and total < max_rows:
+            raise RunError("reference_prefix_incomplete", f"已保存DFT样本不足预定前缀：{total} < {max_rows}")
         limit = min(total, int(max_rows))
         combined = {key: value[:limit] for key, value in combined.items()}
     return combined
@@ -337,7 +337,6 @@ def _outer_mean(lower_values, upper_values, certified_range, delta):
 
 
 def _paired_residual_range(label, component_index, c, g_range, h_range, ranges):
-    """Derive certified outward range for g_j(x) - c * h_j(x) from optional provenance-bound certificates."""
     if not ranges or ("paired_log_ratio_bounds" not in ranges and "paired_residual_bounds" not in ranges):
         return None
     with _IV_LOCK:
@@ -365,7 +364,6 @@ def _paired_residual_range(label, component_index, c, g_range, h_range, ranges):
                 delta_iv = mp.iv.mpf([float(plr[region, 0]), float(plr[region, 1])])
                 from_g = g_iv * (mp.iv.mpf(1) - c_iv * mp.iv.exp(-power * delta_iv))
                 from_h = h_iv * (mp.iv.exp(power * delta_iv) - c_iv)
-                # Outside region R both g and h are identically zero, so 0 is always reachable on Omega.
                 g_lo_z, g_hi_z = min(0.0, float(from_g.a)), max(0.0, float(from_g.b))
                 h_lo_z, h_hi_z = min(0.0, float(from_h.a)), max(0.0, float(from_h.b))
                 lo = max(lo, g_lo_z, h_lo_z)
@@ -399,10 +397,9 @@ def _paired_residual_range(label, component_index, c, g_range, h_range, ranges):
             mp.iv.prec = old
 
 
-def _paired_residual_observations(hf, density_bounds_hf, label, component_index, c):
-    """Compute tight outward observation bounds on g_j(x_i) - c*h_j(x_i) sharing density denominator."""
-    (rl, ql), (ru, qu) = density_bounds_hf
-    n = len(hf["region"])
+def _paired_residual_observations(dft, density_bounds_dft, label, component_index, c):
+    (rl, ql), (ru, qu) = density_bounds_dft
+    n = len(dft["region"])
     low = np.zeros(n, dtype=float)
     high = np.zeros(n, dtype=float)
     if label in ("I/0", "I/1"):
@@ -418,9 +415,9 @@ def _paired_residual_observations(hf, density_bounds_hf, label, component_index,
         try:
             mp.iv.prec = 128
             c_iv = mp.iv.mpf(float(c))
-            for row in np.flatnonzero(hf["region"] == target_region):
-                logf = mp.iv.mpf(float(hf["hf_log_f"][row]))
-                logh = mp.iv.mpf(float(hf["control_log_f"][row]))
+            for row in np.flatnonzero(dft["region"] == target_region):
+                logf = mp.iv.mpf(float(dft["dft_log_f"][row]))
+                logh = mp.iv.mpf(float(dft["control_log_f"][row]))
                 logr = mp.iv.mpf([float(rl[row]), float(ru[row])])
                 if state_idx is None:
                     val = (mp.iv.exp(logf) - c_iv * mp.iv.exp(logh)) * mp.iv.exp(-logr)
@@ -482,12 +479,12 @@ def _read_ranges(settings, states, queries, *, use_control=True):
     value = json.loads(json.dumps(value))
     if value.get("absolute_energy_zero"):
         if "log_v_bounds" not in value or (use_control and "control_log_v_bounds" not in value) or "g" in value or "h" in value:
-            raise ValueError("绝对能量零点证书仅接受HF/control的log_v范围；原始g/h范围须显式完成对应指数换算")
+            raise ValueError("绝对能量零点证书仅接受DFT/control的log_v范围；原始g/h范围须显式完成对应指数换算")
         with _IV_LOCK:
             old = mp.iv.prec
             try:
                 mp.iv.prec = 128
-                for field, anchor_name in (("log_v_bounds", "hf_kcal_mol"),
+                for field, anchor_name in (("log_v_bounds", "dft_kcal_mol"),
                                            ("control_log_v_bounds", "control_kcal_mol")):
                     if not use_control and field == "control_log_v_bounds":
                         continue
@@ -500,7 +497,7 @@ def _read_ranges(settings, states, queries, *, use_control=True):
                     value[field] = translated
                 if use_control and "paired_log_ratio_bounds" in value:
                     value["absolute_paired_log_ratio_bounds"] = value["paired_log_ratio_bounds"]
-                    diff_shift = (mp.iv.mpf(float(queries.anchor["hf_kcal_mol"]))
+                    diff_shift = (mp.iv.mpf(float(queries.anchor["dft_kcal_mol"]))
                                   - mp.iv.mpf(float(queries.anchor["control_kcal_mol"]))) / mp.iv.mpf(float(queries.rt))
                     translated_plr = []
                     for lower, upper in value["paired_log_ratio_bounds"]:
@@ -509,7 +506,7 @@ def _read_ranges(settings, states, queries, *, use_control=True):
                     value["paired_log_ratio_bounds"] = translated_plr
             finally:
                 mp.iv.prec = old
-        value["energy_anchor_kcal_mol"] = queries.anchor["hf_kcal_mol"]
+        value["energy_anchor_kcal_mol"] = queries.anchor["dft_kcal_mol"]
         if use_control:
             value["control_energy_anchor_kcal_mol"] = queries.anchor["control_kcal_mol"]
         value["anchor_translation"] = "仅代数加上冻结anchor/RT；未使用参考结果拟合或改变原始范围"
@@ -539,7 +536,7 @@ def _read_ranges(settings, states, queries, *, use_control=True):
             finally:
                 mp.iv.prec = old
         return {**value, "g": raw, "h": cheap, "_direct_gh_bounds": False}
-    raise ValueError("参考范围需g/h原始积分范围，或HF与control的log(f/q_pre)范围")
+    raise ValueError("参考范围需g/h原始积分范围，或DFT与control的log(f/q_pre)范围")
 
 
 def _point_control(g, h, b):
@@ -925,7 +922,7 @@ def _range_identity_issues(ranges, base, queries, labels, *, use_control=True):
     required = {"domain": getattr(base.domain, "record", None),
                 "flow_artifact": base.flow.artifact_identity(),
                 "target_identity": getattr(queries, "target_identity", None),
-                "energy_anchor_kcal_mol": queries.anchor["hf_kcal_mol"]}
+                "energy_anchor_kcal_mol": queries.anchor["dft_kcal_mol"]}
     if use_control:
         required["control_energy_anchor_kcal_mol"] = queries.anchor["control_kcal_mol"]
     issues = [f"reference_range_identity_mismatch:{key}" for key, value in required.items()
@@ -1084,7 +1081,7 @@ def enrich_reference_risks(reference, state_quotas, rt):
 
 def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=0,
                   base_mass=None, interior_boxes=None, diagnostics=None, progress=None,
-                  min_hf_points=None):
+                  min_dft_points=None):
 
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1108,16 +1105,16 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
     all_states = adopted + diagnostic_states
     if not adopted or len({s.identifier for s in all_states}) != len(all_states):
         raise ValueError("参考需非空采用状态集，诊断ID也不得重叠")
-    n, M = int(settings.get("reference_hf", 512)), int(settings.get("reference_cheap", 2**18))
-    raw_prefixes = settings.get("reference_hf_prefixes")
+    n, M = int(settings.get("reference_dft", 512)), int(settings.get("reference_cheap", 2**18))
+    raw_prefixes = settings.get("reference_dft_prefixes")
     prefixes = [int(x) for x in raw_prefixes] if raw_prefixes is not None else [n]
     if (not prefixes or any(x < 2 for x in prefixes) or any(b <= a for a, b in zip(prefixes, prefixes[1:]))
             or prefixes[0] != n or prefixes[-1] > M):
-        raise ValueError("reference_hf_prefixes须以reference_hf起始、严格递增且不超过reference_cheap")
-    if min_hf_points is not None:
-        min_hf_points = int(min_hf_points)
-        if min_hf_points not in prefixes:
-            raise ValueError(f"min_hf_points={min_hf_points}不在已冻结的参考前缀序列{prefixes}内")
+        raise ValueError("reference_dft_prefixes须以reference_dft起始、严格递增且不超过reference_cheap")
+    if min_dft_points is not None:
+        min_dft_points = int(min_dft_points)
+        if min_dft_points not in prefixes:
+            raise ValueError(f"min_dft_points={min_dft_points}不在已冻结的参考前缀序列{prefixes}内")
     n_looks = len(prefixes)
     requested_mode = settings.get("reference_mode", "nested_control_variate")
     failure_policy = settings.get("reference_control_failure", "pilot_only_importance")
@@ -1151,7 +1148,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
     final_path = out / "result.json"
     if final_path.exists():
         existing = json.loads(final_path.read_text(encoding="utf-8"))
-        if min_hf_points is None or int(existing.get("n_hf", 0)) >= min_hf_points:
+        if min_dft_points is None or int(existing.get("n_dft", 0)) >= min_dft_points:
             return existing
     if base_mass is None:
         base_mass = _mass_bank(base, queries, out, settings, seed, molecule_code, progress)
@@ -1165,15 +1162,15 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
     max_proposals = settings.get("max_rejection_proposals")
     pilot_rng = random_stream(seed, molecule_code, 0, "reference_pilot")
     pilot_files = _chunk_queries(base, mixture, all_states, queries, out / "pilot", pilot_n,
-        "reference_pilot", pilot_rng, hf_count=pilot_n, chunk_size=chunk_size,
+        "reference_pilot", pilot_rng, dft_count=pilot_n, chunk_size=chunk_size,
         max_proposals=max_proposals, progress=progress,
         control_mode="off" if requested_mode == "importance" else ("pilot_fallback" if failure_policy == "pilot_only_importance" else "pilot_strict"))
-    pilot = _load_chunks(pilot_files, hf_only=True)
+    pilot = _load_chunks(pilot_files, dft_only=True)
     pilot_failure_file = out / "pilot/control_failure.json"
     pilot_failure = json.loads(pilot_failure_file.read_text(encoding="utf-8")) if pilot_failure_file.exists() else None
     effective_mode = "importance" if requested_mode == "importance" or pilot_failure is not None else "nested_control_variate"
     pilot_use_control = effective_mode == "nested_control_variate"
-    pilot_g, labels = _raw_integrands(base, pilot, all_states, adopted, base_mass, "hf_log_f")
+    pilot_g, labels = _raw_integrands(base, pilot, all_states, adopted, base_mass, "dft_log_f")
     pilot_h = _raw_integrands(base, pilot, all_states, adopted, base_mass, "control_log_f")[0] if pilot_use_control else None
     frozen_path = out / "frozen_pilot.json"
     raw_b = fit_control_coefficients(pilot_g, pilot_h) if pilot_use_control else np.zeros(len(labels))
@@ -1187,7 +1184,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
     kernel_b = []
     for spec in specs:
         state, j = state_lookup[spec["state"]], indices[spec["state"]]
-        g = _kernel(pilot, *pilot_density, j, state, spec, "hf_log_f")
+        g = _kernel(pilot, *pilot_density, j, state, spec, "dft_log_f")
         h = _kernel(pilot, *pilot_density, j, state, spec, "control_log_f") if pilot_use_control else None
         kernel_b.append(float(fit_control_coefficients(g[:, None], h[:, None])[0]) if pilot_use_control else 0.)
     frozen_record = {"laplace": frozen, "raw_coefficients": raw_b.tolist(), "kernel_coefficients": kernel_b,
@@ -1223,20 +1220,20 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
         rng = random_stream(seed, molecule_code, 0, "reference")
         requested_draws = M if pilot_use_control else n_k
         files = _chunk_queries(base, mixture, all_states, queries, out / "main", requested_draws, "reference", rng,
-                              hf_count=n_k, chunk_size=main_chunk_size, max_proposals=max_proposals, progress=progress,
+                              dft_count=n_k, chunk_size=main_chunk_size, max_proposals=max_proposals, progress=progress,
                               control_mode="cv" if pilot_use_control else "off")
         cheap = _load_chunks(files, max_rows=requested_draws)
-        hf = _load_chunks(files, hf_only=True, max_rows=n_k)
+        dft = _load_chunks(files, dft_only=True, max_rows=n_k)
         main_failure_file = out / "main/control_failure.json"
         main_failure = json.loads(main_failure_file.read_text(encoding="utf-8")) if main_failure_file.exists() else None
         use_control = pilot_use_control and main_failure is None
-        g, labels_check = _raw_integrands(base, hf, all_states, adopted, base_mass, "hf_log_f")
+        g, labels_check = _raw_integrands(base, dft, all_states, adopted, base_mass, "dft_log_f")
         h = _raw_integrands(base, cheap, all_states, adopted, base_mass, "control_log_f")[0] if use_control else None
         if labels_check != labels:
             raise RunError("reference_components_changed", "参考开始后标量组件发生变化")
         estimates, variances = zip(*[_point_control(g[:, j], h[:, j] if h is not None else None, raw_b[j]) for j in range(len(labels))])
         estimates, variances = np.asarray(estimates), np.asarray(variances)
-        raw_arrays = dict(hf=g, coefficients=raw_b, estimates=estimates, variance_estimates=variances, labels=np.asarray(labels))
+        raw_arrays = dict(dft=g, coefficients=raw_b, estimates=estimates, variance_estimates=variances, labels=np.asarray(labels))
         if h is not None:
             raw_arrays["cheap"] = h
         atomic_npz(look_dir / "raw_integrands.npz", **raw_arrays)
@@ -1247,19 +1244,19 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
         errors.extend(range_issues)
         if main_failure is not None:
             errors.append("main_control_failed_cv_protocol_unresolved_direct_diagnostic_only")
-        density_hf = _density_arrays(base, hf, adopted, all_states, base_mass)
+        density_dft = _density_arrays(base, dft, adopted, all_states, base_mass)
         density_cheap = _density_arrays(base, cheap, adopted, all_states, base_mass)
         density_bounds = None
         if not range_issues:
             try:
                 density_bounds = {key: (_density_arrays(base, data, adopted, all_states, base_mass, "lower"),
                                         _density_arrays(base, data, adopted, all_states, base_mass, "upper"))
-                                  for key, data in (("hf", hf), ("cheap", cheap))}
+                                  for key, data in (("dft", dft), ("cheap", cheap))}
             except RunError as error:
                 errors.append(str(error))
         if not range_issues and density_bounds is not None:
-            gl, _ = _raw_integrands(base, hf, all_states, adopted, base_mass, "hf_log_f", "upper", density_bounds["hf"][1])
-            gu, _ = _raw_integrands(base, hf, all_states, adopted, base_mass, "hf_log_f", "lower", density_bounds["hf"][0])
+            gl, _ = _raw_integrands(base, dft, all_states, adopted, base_mass, "dft_log_f", "upper", density_bounds["dft"][1])
+            gu, _ = _raw_integrands(base, dft, all_states, adopted, base_mass, "dft_log_f", "lower", density_bounds["dft"][0])
             hl = _raw_integrands(base, cheap, all_states, adopted, base_mass, "control_log_f", "upper", density_bounds["cheap"][1])[0] if use_control else None
             hu = _raw_integrands(base, cheap, all_states, adopted, base_mass, "control_log_f", "lower", density_bounds["cheap"][0])[0] if use_control else None
             gr = np.asarray(ranges["g"], float)
@@ -1277,7 +1274,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
                     c_j = raw_b[j] * (1.0 - len(gl) / len(hl))
                     res_range = _paired_residual_range(labels[j], j, c_j, gr[j], hr[j], ranges)
                     if res_range is not None:
-                        f_bounds = _paired_residual_observations(hf, density_bounds["hf"], labels[j], j, c_j)
+                        f_bounds = _paired_residual_observations(dft, density_bounds["dft"], labels[j], j, c_j)
                 raw_intervals.append(_control_interval(
                     gl[:, j], gu[:, j], hl[:, j] if use_control else None,
                     hu[:, j] if use_control else None, raw_b[j], gr[j], hr[j] if use_control else None,
@@ -1303,14 +1300,14 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
                         raise RunError("reference_kernel_changed", "不能把无证书核结果静默升级为已认证")
                     kernel_intervals.append(Interval(interval["low"], interval["high"], interval["status"]))
                 continue
-            gk = _kernel(hf, *density_hf, j, state, spec, "hf_log_f")
+            gk = _kernel(dft, *density_dft, j, state, spec, "dft_log_f")
             hk = _kernel(cheap, *density_cheap, j, state, spec, "control_log_f") if use_control else None
             estimate, variance = _point_control(gk, hk, b)
             point_kernels.append(estimate)
             interval = None
             if kernel_intervals is not None:
-                _, gl, gu = _kernel(hf, *density_hf, j, state, spec, "hf_log_f",
-                                    density_lower=density_bounds["hf"][0], density_upper=density_bounds["hf"][1])
+                _, gl, gu = _kernel(dft, *density_dft, j, state, spec, "dft_log_f",
+                                    density_lower=density_bounds["dft"][0], density_upper=density_bounds["dft"][1])
                 hl, hu = None, None
                 if use_control:
                     _, hl, hu = _kernel(cheap, *density_cheap, j, state, spec, "control_log_f",
@@ -1320,7 +1317,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
                 interval = _control_interval(gl, gu, hl, hu, b, (0., g_cap), (0., h_cap), allocation)
                 kernel_intervals.append(interval)
 
-            kernel_arrays = {"hf": gk}
+            kernel_arrays = {"dft": gk}
             if hk is not None:
                 kernel_arrays["cheap_block_means"] = np.asarray([hk[start:start+main_chunk_size].mean() for start in range(0, len(hk), main_chunk_size)])
             atomic_npz(path, **kernel_arrays)
@@ -1337,13 +1334,13 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
                 j = indices[state.identifier]
                 laws = []
                 for R in (0, 1):
-                    select = hf["region"] == R
+                    select = dft["region"] == R
                     if not select.any():
                         laws = []
                         break
-                    weights = np.exp(density_hf[1][select, j]-density_hf[0][select])
+                    weights = np.exp(density_dft[1][select, j]-density_dft[0][select])
                     probabilities = weights / weights.sum()
-                    log_values = np.log(state.masses[R])+hf["hf_log_f"][select]-hf["log_pre"][select]+hf["tilt"][select, j]
+                    log_values = np.log(state.masses[R])+dft["dft_log_f"][select]-dft["log_pre"][select]+dft["tilt"][select, j]
                     laws.append(RegionalLaw(np.exp(log_values), probabilities))
                 point_auxiliary[state.identifier] = {}
                 for prefix in frozen["endpoints"][state.identifier]:
@@ -1376,13 +1373,13 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
             "labels": labels, "integral_estimates": estimates, "integral_intervals": interval_record,
             "variance_estimates": variances, "conditional_auxiliary_point": point_auxiliary,
             "stratified_risks": stratified_risks,
-            "conditional_auxiliary_intervals": auxiliary, "n_hf": n_k, "n_cheap": len(h) if h is not None else 0,
+            "conditional_auxiliary_intervals": auxiliary, "n_dft": n_k, "n_cheap": len(h) if h is not None else 0,
             "reference_draws": len(cheap["y"]), "requested_mode": requested_mode, "frozen_mode": effective_mode,
             "analysis_mode": "direct_importance_diagnostic" if main_failure is not None else effective_mode,
             "pilot_control_failure": pilot_failure, "main_control_failure": main_failure,
             "direct_diagnostic_intervals": direct_diagnostic_intervals,
             "fixed_coefficient_protocol_completed": main_failure is None,
-            "pilot_hf": pilot_n, "pilot_reused": False, "density_constants": {"base": base_mass},
+            "pilot_dft": pilot_n, "pilot_reused": False, "density_constants": {"base": base_mass},
             "precision": precision,
             "total_components": total_components, "allocation_per_bound": allocation,
             "global_component_upper_bound": component_upper_bound,
@@ -1411,7 +1408,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
         look_dir = out if n_looks == 1 else out / f"look-{look_idx:02d}-{n_k}"
         look_res, has_range_issue, main_failure = _evaluate_look(look_idx, n_k, look_dir)
         look_history.append({
-            "look": look_idx, "n_hf": n_k, "status": look_res["status"],
+            "look": look_idx, "n_dft": n_k, "status": look_res["status"],
             "issues": list(look_res.get("issues", [])),
             "checks": dict(look_res.get("precision", {}).get("checks", {})),
         })
@@ -1425,7 +1422,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
         if look_res.get("precision", {}).get("status") == "incompatible":
             stopping_reason = "incompatible_reference_set"
             break
-        if min_hf_points is not None and n_k < min_hf_points:
+        if min_dft_points is not None and n_k < min_dft_points:
             continue
         if look_res["status"] == "ok":
             stopping_reason = "precision_met"
@@ -1437,7 +1434,7 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
     result = dict(selected_result)
     if n_looks > 1:
         result.update({
-            "planned_hf_prefixes": prefixes,
+            "planned_dft_prefixes": prefixes,
             "planned_looks": n_looks,
             "selected_look": selected_look_idx,
             "stopping_reason": stopping_reason,
@@ -1453,13 +1450,13 @@ def _run_reference(base, states, queries, out, settings, seed, *, molecule_code=
 
 def run_reference(base, states, queries, out, settings, seed, *, molecule_code=0,
                   base_mass=None, interior_boxes=None, diagnostics=None, progress=None,
-                  min_hf_points=None):
+                  min_dft_points=None):
     start, cpu = time.perf_counter(), time.process_time()
     success = False
     try:
         result = _run_reference(base, states, queries, out, settings, seed, molecule_code=molecule_code,
                                 base_mass=base_mass, interior_boxes=interior_boxes, diagnostics=diagnostics,
-                                progress=progress, min_hf_points=min_hf_points)
+                                progress=progress, min_dft_points=min_dft_points)
         success = True
         return result
     finally:

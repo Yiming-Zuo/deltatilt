@@ -213,8 +213,8 @@ def _bank_partition(cells, inner_bounds, radius, binding):
 def calibration_certificate_delta(settings, candidate_records):
 
     names = [row["name"] for row in candidate_records]
-    if len(names) != len(set(names)) or set(names) != {"base", "ss", "mv"}:
-        raise ValueError("主校准bank必须保留base/ss/mv三个原生候选，不能按抽象包络数量分账")
+    if len(names) != len(set(names)) or set(names) != {"base", "ss", "delta"}:
+        raise ValueError("主校准bank必须保留base/ss/delta三个原生候选，不能按抽象包络数量分账")
     if not settings.get("looks") or not 0 < settings["delta"] < 1:
         raise ValueError("校准bank缺少原生全部查看或错误率")
     return settings["delta"] / (len(names) * len(settings["looks"]))
@@ -243,7 +243,7 @@ def _raw_dictionary(run, group):
 def _all_family_features(dictionary, data):
     from ..physical.dictionary import Dictionary
     blocks = dictionary.blocks(data.y, data.source_u, data.log_pre, data.log_jac, data.region)
-    families = [Dictionary.assemble(blocks, s, beta, width, "mv")
+    families = [Dictionary.assemble(blocks, s, beta, width, "delta")
                 for s in range(4) for beta in range(3) for width in range(3)]
     if any(not np.isfinite(phi).all() or np.max(np.abs(phi)) > 1 for phi in families):
         raise ValueError("实际全部字典家族有无效特征")
@@ -344,7 +344,7 @@ def _observed_states(run, groups):
             frozen = _read(run / "stages" / f"g{group}-freeze.json")
             decision = _read(run / "stages" / f"g{group}-adoption.json")
             states.append({"group": group, "nstar": {method: frozen["candidates"][decision[key]].get("n_star")
-                for method, key in (("ss", "baseline"), ("mv", "multiview"))},
+                for method, key in (("ss", "baseline"), ("delta", "delta"))},
                 "scope": "observed_path_only"})
         except (OSError, KeyError, ValueError) as error:
             states.append({"group": group, "status": "missing", "reason": str(error), "scope": "observed_path_only"})
@@ -390,7 +390,7 @@ def verify_run_reachability(run_dir, *, uniform_tree=None, flow_path=None, outpu
             "unresolved_branches": ["nonfinite_source_or_density", "empty_optimization_region", "all_grid_failed", "refit_failed", "native_float_operations"],
             "reason": "value_enclosure_preserves_but_does_not_remove_candidate_formation_failures"}
         result["stage_results"]["validation_adoption"] = {"status": "enclosed_conditional_on_valid_candidates",
-            "possible_outputs": ["base", "ss", "mv"], "nstar_reselected": False,
+            "possible_outputs": ["base", "ss", "delta"], "nstar_reselected": False,
             "unresolved_branches": ["invalid_joint_components", "native_numeric_failure"]}
         result["stage_results"]["random_interior_boxes"] = _unresolved(
             "seed_dependent_inner_box_volume_has_no_uniform_positive_lower_bound",
@@ -424,7 +424,7 @@ def verify_run_reachability(run_dir, *, uniform_tree=None, flow_path=None, outpu
             exact_integral_planning_enclosures_completed=exact_count,
             exact_integral_enclosure_scope="admissible_state_outer_bound_not_full_finite_algorithm_replay",
             raw_uniform_mass_covered="1", all_failed_or_ambiguous_branches_retained=True)
-        result["stage_results"]["production"] = _unresolved("requires_valid_nstar_and_defined_HF_numeric_outputs",
+        result["stage_results"]["production"] = _unresolved("requires_valid_nstar_and_defined_DFT_numeric_outputs",
             positive_quota_invariant=True, proposal_rule="same native rejection; finite caps retain failure")
         conditional_failures = [row["optimization_failure_witness"] for row in result["conditional_X"]
                                 if row.get("optimization_failure_witness") is not None]

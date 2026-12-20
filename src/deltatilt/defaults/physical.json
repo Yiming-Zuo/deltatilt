@@ -61,7 +61,7 @@
       ]
     }
   },
-  "hf": {
+  "dft": {
     "python": "${GPU4PYSCF_PYTHON}",
     "workers": 8,
     "threads": 1,
@@ -147,8 +147,8 @@
     "planning_limits": {"halfwidth_limit": 0.078, "bias_limit": 0.0365},
     "use_validation_interval_backup": true,
     "reference_decision": "joint_projected_full",
-    "reference_hf": 512,
-    "reference_hf_prefixes": [
+    "reference_dft": 512,
+    "reference_dft_prefixes": [
       512,
       1024,
       1536,
@@ -169,7 +169,7 @@
       "reference_delta": 0.002777777777777778,
       "final_delta": 0.002777777777777778,
       "display_constant_delta": 0.005,
-      "display_hf_delta": 0.045
+      "display_dft_delta": 0.045
     },
     "precision": {
       "population_mse": 0.0004,

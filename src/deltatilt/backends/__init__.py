@@ -3,8 +3,8 @@ from .psi4 import Psi4Config, Psi4Energy, ensure_single_dft_engine
 from .pyscf_gpu import GPU4PySCFConfig, GPU4PySCFEnergy
 
 
-def build_hf_backend(domain, hf_config, output_dir, **kwargs):
-    cfg = dict(hf_config)
+def build_dft_backend(domain, dft_config, output_dir, **kwargs):
+    cfg = dict(dft_config)
     backend = cfg.pop("backend", "psi4")
     if backend == "psi4":
         return Psi4Energy(domain, cfg, output_dir, **kwargs)
@@ -20,5 +20,5 @@ __all__ = [
     "GPU4PySCFConfig",
     "GPU4PySCFEnergy",
     "ensure_single_dft_engine",
-    "build_hf_backend",
+    "build_dft_backend",
 ]

@@ -36,7 +36,7 @@ def stratified_estimate(log_f, log_pre, phi, region, alpha, masses, *, k, rt=RT)
     log_f, log_pre, region = np.asarray(log_f), np.asarray(log_pre), np.asarray(region)
     phi, alpha, masses = np.asarray(phi), np.asarray(alpha), np.asarray(masses)
     if not np.isfinite(log_f).all() or not np.isfinite(log_pre).all() or not np.isfinite(phi).all():
-        raise ValueError("生产 HF/密度/特征失败，不能删除、补点或置零")
+        raise ValueError("生产 DFT/密度/特征失败，不能删除、补点或置零")
     n = len(log_f)
     if n % 8 or k not in range(1, 8) or np.count_nonzero(region == 0) != n*k//8 or np.count_nonzero(region == 1) != n*(8-k)//8:
         raise ValueError("生产前缀必须具有冻结的正配额")

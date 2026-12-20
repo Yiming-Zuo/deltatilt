@@ -8,7 +8,7 @@ import time
 import numpy as np
 from .data import ROOT_SEED
 
-from .moments import observations, hf_calibration_uncentered, test_moments, endpoints, frozen_projection_outer
+from .moments import observations, dft_calibration_uncentered, test_moments, endpoints, frozen_projection_outer
 from .spectral import fit_spectral, point_moments, SpectralConfig
 from .joint import FitJointModel, TestJointModel, JointSystems, PARAMETERS, WIDTHS
 from .intervals import SearchBudget
@@ -98,7 +98,7 @@ def run_fit_stage(inputs,output_dir,pivot,*,budget=None,spectral_config=None,for
 
     validate_pivot(pivot,'fit',formal=formal)
     started=time.perf_counter();out=Path(output_dir);out.mkdir(parents=True,exist_ok=True)
-    target=out/'zero_hf_predictions.json'
+    target=out/'zero_dft_predictions.json'
     identities={};models={};points={};fits={};bundles={};obs_by={}
     for system,paths in inputs.items():
         fit=load_bundle(paths['fit'],'fit',formal=formal);ref=load_bundle(paths['reference'],'ref',formal=formal)
@@ -109,14 +109,14 @@ def run_fit_stage(inputs,output_dir,pivot,*,budget=None,spectral_config=None,for
         weak=(96,32,64) if system=='3bpa' else (96,32)
         models[system]=FitJointModel(obs,fit['param_counts'],fit['widths'],system,pivot,weak_widths=weak)
     _check_cross_system_seed_ids({system:[fit['seeds'],ref['seeds']] for system,(fit,ref) in bundles.items()})
-    identity={'inputs':identities,'pivot':pivot,'spectral_config':asdict(spectral_config or SpectralConfig()),'stage':'zero_hf'}
+    identity={'inputs':identities,'pivot':pivot,'spectral_config':asdict(spectral_config or SpectralConfig()),'stage':'zero_dft'}
     if target.exists():
         previous=json.loads(target.read_text())
         if previous['identity']!=json_value(identity):raise ValueError('已冻结预测输入冲突，禁止覆盖')
         if previous['status']=='complete':return previous
     joint=JointSystems(models).solve(budget,out/'fit_enclosure.json',identity,point_fits=fits,witness_seconds=60.)
     frozen={system:_restrict_frozen(points[system],joint['outer'],system) for system in models}
-    result={'stage':'zero_hf_frozen','status':joint['status'],'identity':identity,'spectral_fits':fits,
+    result={'stage':'zero_dft_frozen','status':joint['status'],'identity':identity,'spectral_fits':fits,
             'predictions':frozen,'enclosure':joint,'fit_seed_ids':{s:b[0]['seeds'].tolist() for s,b in bundles.items()},
             'reference_seed_ids':{s:b[1]['seeds'].tolist() for s,b in bundles.items()},
             'elapsed_seconds':time.perf_counter()-started,'conditional_assumptions':'finite spectral window, radial-spherical noise, nonzero common residual',
@@ -128,11 +128,11 @@ def run_calibration_stage(inputs,calibration_paths,zero_predictions,output_dir,p
 
     started=time.perf_counter()
     prior=json.loads(Path(zero_predictions).read_text())
-    if prior.get('stage')!='zero_hf_frozen':raise ValueError('必须先冻结零 HF 预测')
+    if prior.get('stage')!='zero_dft_frozen':raise ValueError('必须先冻结零 DFT 预测')
     validate_pivot(pivot,'fit',formal=formal)
     if formal and prior.get('demonstration',False):raise ValueError('正式校准不能使用演示预测')
     if pivot_identity(pivot)!=pivot_identity(prior['identity']['pivot']):raise ValueError('校准必须沿用冻结预测的同一 fit 枢轴')
-    out=Path(output_dir);out.mkdir(parents=True,exist_ok=True);target=out/'hf_calibrated_predictions.json'
+    out=Path(output_dir);out.mkdir(parents=True,exist_ok=True);target=out/'dft_calibrated_predictions.json'
     models={};points={};identities={}
     for system,paths in inputs.items():
         fit=load_bundle(paths['fit'],'fit',formal=formal);ref=load_bundle(paths['reference'],'ref',formal=formal);check_independence(fit,ref)
@@ -152,13 +152,13 @@ def run_calibration_stage(inputs,calibration_paths,zero_predictions,output_dir,p
         widths=list(map(int,fit['widths']));s=widths.index(128);weak=(96,32,64) if system=='3bpa' else (96,32)
         points[system]={}
         for width in weak:
-            moment=hf_calibration_uncentered(fit['main_energies'],obs,positions,labels,s,widths.index(width))
+            moment=dft_calibration_uncentered(fit['main_energies'],obs,positions,labels,s,widths.index(width))
             for r in (1,4):points[system][f'{width}_r{r}']=endpoints(moment,r)
         shift=fit['main_energies'][:,s].mean()
         models[system]=FitJointModel(obs,fit['param_counts'],widths,system,pivot,weak_widths=weak,
                                     calibration={'positions':positions,'labels':labels-shift},design_dimension=7)
         stat=calibration_path.stat();identities[system]={'path':str(calibration_path.resolve()),'bytes':stat.st_size,'mtime_ns':stat.st_mtime_ns}
-    identity={'zero_predictions':str(Path(zero_predictions).resolve()),'zero_artifact':file_identity(zero_predictions),'zero_identity':prior['identity'],'calibration':identities,'stage':'hf_calibrated','pivot':pivot}
+    identity={'zero_predictions':str(Path(zero_predictions).resolve()),'zero_artifact':file_identity(zero_predictions),'zero_identity':prior['identity'],'calibration':identities,'stage':'dft_calibrated','pivot':pivot}
     if target.exists():
         previous=json.loads(target.read_text())
         if previous['identity']!=json_value(identity):raise ValueError('已有校准冻结输入冲突')
@@ -167,7 +167,7 @@ def run_calibration_stage(inputs,calibration_paths,zero_predictions,output_dir,p
     joint=JointSystems(models).solve(remaining,out/'calibration_enclosure.json',identity,point_fits=prior.get('spectral_fits'),witness_seconds=60.)
     _cumulative_budget(joint,prior)
     frozen={system:_restrict_frozen(points[system],joint['outer'],system) for system in models}
-    result={'stage':'hf_calibrated_frozen','status':joint['status'],'identity':identity,'predictions':frozen,'enclosure':joint,
+    result={'stage':'dft_calibrated_frozen','status':joint['status'],'identity':identity,'predictions':frozen,'enclosure':joint,
             'fit_seed_ids':prior['fit_seed_ids'],'reference_seed_ids':prior['reference_seed_ids'],'demonstration':not formal,
             'elapsed_seconds':time.perf_counter()-started}
     write_result(target,result);return json_value(result)
@@ -235,7 +235,7 @@ def run_confirmation_stage(inputs,frozen_path,output_dir,*,budget=None,formal=Tr
 
     started=time.perf_counter()
     prior=json.loads(Path(frozen_path).read_text())
-    if prior.get('stage') not in ('zero_hf_frozen','hf_calibrated_frozen'):raise ValueError('确认前必须有冻结预测')
+    if prior.get('stage') not in ('zero_dft_frozen','dft_calibrated_frozen'):raise ValueError('确认前必须有冻结预测')
     pivot=pivot or registered_test_pivot()
     validate_pivot(pivot,'test',formal=formal)
     if formal and prior.get('demonstration',False):raise ValueError('正式确认不能使用演示预测')
@@ -251,14 +251,14 @@ def run_confirmation_stage(inputs,frozen_path,output_dir,*,budget=None,formal=Tr
         seed_groups[system]=[test['seeds'],ref['seeds'],np.asarray(prior['fit_seed_ids'][system])]
         with np.load(paths['labels'],allow_pickle=False) as labels:
             if formal:validate_label_identity(labels,test,calibration=False)
-            hf=labels['main_energy_ev'].copy();outer_hf=labels['outer_energy_ev'].copy()
+            dft=labels['main_energy_ev'].copy();outer_dft=labels['outer_energy_ev'].copy()
         obs=observations(test['main_energies'],ref['main_energies'],float(test['training_energy_variance_ev2']))
         widths=list(map(int,test['widths']));s=widths.index(128);weak=(96,32,64) if system=='3bpa' else (96,32)
         frozen={key:row for key,row in prior['predictions'][system].items() if row['weight'] is not None}
-        models[system]=TestJointModel(obs,hf,test['param_counts'],widths,system,pivot,frozen=frozen,weak_widths=weak)
+        models[system]=TestJointModel(obs,dft,test['param_counts'],widths,system,pivot,frozen=frozen,weak_widths=weak)
         point_checks[system]={};outer_diagnostics[system]={}
         for width in weak:
-            moment=test_moments(obs,hf,s,widths.index(width))
+            moment=test_moments(obs,dft,s,widths.index(width))
             for r in (1,4):
                 key=f'{width}_r{r}';weight=frozen[key]['weight'] if key in frozen else None
                 point_checks[system][key]=endpoints(moment,r,weight)
@@ -266,7 +266,7 @@ def run_confirmation_stage(inputs,frozen_path,output_dir,*,budget=None,formal=Tr
                     point_checks[system][key]['gain']=None;point_checks[system][key]['regret']=None;point_checks[system][key]['weight']=None
                     point_checks[system][key]['status']='no_frozen_coefficient'
                 else:
-                    outer_diagnostics[system][key]=frozen_projection_outer(test['main_energies'],test['outer_energies'],ref['main_energies'],ref['outer_energies'],hf,outer_hf,s,widths.index(width),weight,r)
+                    outer_diagnostics[system][key]=frozen_projection_outer(test['main_energies'],test['outer_energies'],ref['main_energies'],ref['outer_energies'],dft,outer_dft,s,widths.index(width),weight,r)
         label_path=Path(paths['labels']);stat=label_path.stat()
         identities[system]={'test':test['input_identity'],'reference':ref['input_identity'],
                             'labels':{'path':str(label_path.resolve()),'bytes':stat.st_size,'mtime_ns':stat.st_mtime_ns}}
@@ -277,7 +277,7 @@ def run_confirmation_stage(inputs,frozen_path,output_dir,*,budget=None,formal=Tr
     _cumulative_budget(joint,prior)
     result={'stage':'independent_confirmation','status':joint['status'],'identity':identity,'point_diagnostics':point_checks,'outer_pool_diagnostics':outer_diagnostics,
             'gates':confirmation_gates(prior['predictions'],joint),'enclosure':joint,'demonstration':not formal,
-            'oracle_weights_deployable':False,'test_spectral_equation_imposed':False,'elapsed_seconds':time.perf_counter()-started}
+            'evaluator_weights_deployable':False,'test_spectral_equation_imposed':False,'elapsed_seconds':time.perf_counter()-started}
     write_result(out/'confirmation.json',result);return json_value(result)
 
 
@@ -326,7 +326,7 @@ def pivot_identity(pivot):
 
 def original_zero_identity(frozen):
     identity=frozen['identity']
-    return identity['zero_identity'] if frozen['stage']=='hf_calibrated_frozen' else identity
+    return identity['zero_identity'] if frozen['stage']=='dft_calibrated_frozen' else identity
 
 
 def validate_label_identity(labels,bundle,*,calibration):
@@ -352,12 +352,12 @@ def file_identity(path):
 def run_confirmation_branches(inputs,frozen_paths,output_dir,*,budget=None,formal=True,pivot=None):
 
     started=time.perf_counter()
-    if set(frozen_paths)!={'zero_hf','hf_calibrated'}:raise ValueError('必须同时指定两个冻结预测分支')
+    if set(frozen_paths)!={'zero_dft','dft_calibrated'}:raise ValueError('必须同时指定两个冻结预测分支')
     priors={name:json.loads(Path(path).read_text()) for name,path in frozen_paths.items()}
-    zero,cal=priors['zero_hf'],priors['hf_calibrated']
-    if zero.get('stage')!='zero_hf_frozen' or cal.get('stage')!='hf_calibrated_frozen':raise ValueError('冻结预测阶段不匹配')
-    if cal['identity']['zero_identity']!=zero['identity']:raise ValueError('两个预测分支不共享同一次零 HF 冻结')
-    if cal['identity'].get('zero_artifact')!=file_identity(frozen_paths['zero_hf']):raise ValueError('C 揭示后零 HF 冻结文件发生变化')
+    zero,cal=priors['zero_dft'],priors['dft_calibrated']
+    if zero.get('stage')!='zero_dft_frozen' or cal.get('stage')!='dft_calibrated_frozen':raise ValueError('冻结预测阶段不匹配')
+    if cal['identity']['zero_identity']!=zero['identity']:raise ValueError('两个预测分支不共享同一次零 DFT 冻结')
+    if cal['identity'].get('zero_artifact')!=file_identity(frozen_paths['zero_dft']):raise ValueError('C 揭示后零 DFT 冻结文件发生变化')
     pivot=pivot or registered_test_pivot();validate_pivot(pivot,'test',formal=formal)
     validate_pivot(zero['identity']['pivot'],'fit',formal=formal)
     if pivot_identity(cal['identity']['pivot'])!=pivot_identity(zero['identity']['pivot']):raise ValueError('两个分支的 fit 枢轴不同')
@@ -374,20 +374,20 @@ def run_confirmation_branches(inputs,frozen_paths,output_dir,*,budget=None,forma
         if set(map(int,test['seeds'].ravel()))&set(map(int,fit_seeds.ravel())):raise ValueError('test 与 fit 副本重叠')
         with np.load(paths['labels'],allow_pickle=False) as labels:
             if formal:validate_label_identity(labels,test,calibration=False)
-            hf=labels['main_energy_ev'].copy();hf_outer=labels['outer_energy_ev'].copy()
+            dft=labels['main_energy_ev'].copy();dft_outer=labels['outer_energy_ev'].copy()
         obs=observations(test['main_energies'],ref['main_energies'],float(test['training_energy_variance_ev2']))
         widths=list(map(int,test['widths']));strong=widths.index(128);weak=(96,32,64) if system=='3bpa' else (96,32)
         decisions={branch:{key:row for key,row in prior['predictions'][system].items() if row.get('weight') is not None} for branch,prior in priors.items()}
-        models[system]=TestJointModel(obs,hf,test['param_counts'],widths,system,pivot,frozen_branches=decisions,weak_widths=weak)
+        models[system]=TestJointModel(obs,dft,test['param_counts'],widths,system,pivot,frozen_branches=decisions,weak_widths=weak)
         for branch in priors:
             point_checks[branch][system]={};outer_checks[branch][system]={}
             for width in weak:
-                moment=test_moments(obs,hf,strong,widths.index(width))
+                moment=test_moments(obs,dft,strong,widths.index(width))
                 for r in (1,4):
                     key=f'{width}_r{r}';weight=decisions[branch].get(key,{}).get('weight')
                     row=endpoints(moment,r,weight)
                     if weight is None:row.update(weight=None,gain=None,regret=None,status='no_frozen_coefficient')
-                    else:outer_checks[branch][system][key]=frozen_projection_outer(test['main_energies'],test['outer_energies'],ref['main_energies'],ref['outer_energies'],hf,hf_outer,strong,widths.index(width),weight,r)
+                    else:outer_checks[branch][system][key]=frozen_projection_outer(test['main_energies'],test['outer_energies'],ref['main_energies'],ref['outer_energies'],dft,dft_outer,strong,widths.index(width),weight,r)
                     point_checks[branch][system][key]=row
         identities[system]={'test':test['input_identity'],'reference':ref['input_identity'],'labels':file_identity(paths['labels'])}
     _check_cross_system_seed_ids(seed_groups)

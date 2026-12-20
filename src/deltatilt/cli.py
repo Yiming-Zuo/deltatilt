@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from .config import effective_hf_config, load_config, preflight, resolve_path, validate_physical_config
+from .config import effective_dft_config, load_config, preflight, resolve_path, validate_physical_config
 from .runtime import RunError, atomic_json, json_value
 from .molecules import molecule_id, molecule_label, MOLECULE_CHOICES
 
@@ -135,7 +135,7 @@ def physical_run(config, output, molecule=None, resume=False):
         molecule = molecule_id(molecule)
     validate_physical_config(config)
     import torch
-    from .backends import build_hf_backend
+    from .backends import build_dft_backend
     from .backends.coordinates import MolecularDomain
     from .backends.xtb import GFN2Energy
     from .physical_workflow import PhysicalWorkflow
@@ -165,9 +165,9 @@ def physical_run(config, output, molecule=None, resume=False):
         if flow_report.get("flow_artifact") != flow.artifact_identity():
             raise ValueError("公共flow文件与冻结报告绑定的实际参数不一致")
         root = Path(output) / name
-        hf_config = effective_hf_config(config, name)
-        hf_config["python"] = str(resolve_path(config, hf_config["python"]))
-        hf = build_hf_backend(domain, hf_config, root / "hf")
+        dft_config = effective_dft_config(config, name)
+        dft_config["python"] = str(resolve_path(config, dft_config["python"]))
+        dft = build_dft_backend(domain, dft_config, root / "dft")
         control = None
         if config["physical"]["reference_mode"] == "nested_control_variate":
             control_name = config["physical"].get("reference_control")
@@ -190,7 +190,7 @@ def physical_run(config, output, molecule=None, resume=False):
         startup_path = root / "physical-startup.json"
         startups = json.loads(startup_path.read_text(encoding="utf-8")) if startup_path.exists() else []
         startups.append({"seconds": time.perf_counter() - startup_started,
-                         "scope": "domain_source_models_flow_and_oracle_initialization",
+                         "scope": "domain_source_models_flow_and_evaluator_initialization",
                          "role": effective_role})
         atomic_json(startup_path, startups)
         deployment_startup_seconds = sum(row["seconds"] for row in startups if row.get("role", "deployment") == "deployment")
@@ -199,7 +199,7 @@ def physical_run(config, output, molecule=None, resume=False):
         setup_report["cold_start_wall_seconds"] = flow_report["process_seconds"] + deployment_startup_seconds
         setup_report["research_startup_seconds"] = research_startup_seconds
         setup_report["physical_startups"] = startups
-        return PhysicalWorkflow(config, root, name, domain, flow, sources.sources, hf, control,
+        return PhysicalWorkflow(config, root, name, domain, flow, sources.sources, dft, control,
             setup_report=setup_report, resume=resume_flag, progress=progress)
 
     executed = False
@@ -218,7 +218,7 @@ def physical_run(config, output, molecule=None, resume=False):
     from .panel_workflow import evaluate_panel, reference_extension_candidates
     inference = evaluate_panel(results, config)
     if molecule is None:
-        raw_prefixes = config["physical"].get("reference_hf_prefixes") or [config["physical"]["reference_hf"]]
+        raw_prefixes = config["physical"].get("reference_dft_prefixes") or [config["physical"]["reference_dft"]]
         for _ in range(max(0, len(raw_prefixes) - 1)):
             candidates = reference_extension_candidates(results, inference, config)
             if not candidates:
@@ -260,13 +260,13 @@ def mechanism_stage(args):
     if args.command == "mechanism-calibrate":
         return run_calibration_stage(frozen,
             {name: str(resolve_path(c, c["data_dir"]) / "calibration.npz") for name, c in configs.items()},
-            root / "fit" / "zero_hf_predictions.json", root / "calibration", pivot, budget=budget)
+            root / "fit" / "zero_dft_predictions.json", root / "calibration", pivot, budget=budget)
     inputs = {name: {"test": str(resolve_path(c, f"outputs/mechanism/{name}/test.npz")),
         "reference": frozen[name]["reference"], "labels": str(resolve_path(c, c["data_dir"]) / "sealed_labels.npz")}
         for name, c in configs.items()}
     return run_confirmation_branches(inputs,
-        {"zero_hf": root / "fit" / "zero_hf_predictions.json",
-         "hf_calibrated": root / "calibration" / "hf_calibrated_predictions.json"}, root / "confirmation", budget=budget)
+        {"zero_dft": root / "fit" / "zero_dft_predictions.json",
+         "dft_calibrated": root / "calibration" / "dft_calibrated_predictions.json"}, root / "confirmation", budget=budget)
 
 
 def parser():
@@ -324,7 +324,7 @@ def parser():
     source.add_argument("--request", default=None)
     source.add_argument("--run-dir", default=None)
     constants.add_argument("--partition", default=None)
-    constants.add_argument("--method", choices=("ss", "mv"), default=None)
+    constants.add_argument("--method", choices=("ss", "delta"), default=None)
     constants.add_argument("--endpoint", choices=("equal_budget", "equal_precision"), default="equal_budget")
     constants.add_argument("--output", required=True)
     reachable = sub.add_parser("verify-reachability", help="从原生flow/domain和原始X执行全Uniform盒可达性检查")

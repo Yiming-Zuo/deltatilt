@@ -9,12 +9,12 @@ import torch
 
 from deltatilt.backends.coordinates import MolecularDomain, build_zmatrix, certify_interior_boxes, points_in_box
 from deltatilt.backends.potentials import AIMNet2Mean, MACEPotential
-from deltatilt.backends.psi4 import HFCalculationError, HFEnvironmentError, Psi4Config, Psi4Energy, classify_failure, qcschema_input
+from deltatilt.backends.psi4 import DFTCalculationError, DFTEnvironmentError, Psi4Config, Psi4Energy, classify_failure, qcschema_input
 
 
 def injected_preflight(config, contracts, folder):
     assert len(contracts) == 4 and folder.is_dir()
-    return {"success": True, "psi4_version": config.version, "HF_calls": 0,
+    return {"success": True, "psi4_version": config.version, "DFT_calls": 0,
             "purpose": "test_fixture_without_Psi4"}
 
 
@@ -96,7 +96,7 @@ def test_fixed_dft_level_and_retry_sequence():
     assert inputs[3]["keywords"]["scf__soscf"]
 
 
-def test_hf_failure_charged_and_resume_does_not_replace_point(tmp_path, monkeypatch):
+def test_dft_failure_charged_and_resume_does_not_replace_point(tmp_path, monkeypatch):
     domain = MolecularDomain(ammonia_record())
     calls = []
 
@@ -109,12 +109,12 @@ def test_hf_failure_charged_and_resume_does_not_replace_point(tmp_path, monkeypa
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     backend = Psi4Energy(domain, Psi4Config(sys.executable, workers=1), tmp_path, preflight_backend=injected_preflight)
-    with pytest.raises(HFCalculationError) as error:
+    with pytest.raises(DFTCalculationError) as error:
         backend.evaluate_with_cost(domain.reference[None], ["cal-0001"])
     assert len(calls) == 4
-    assert error.value.report["hf_calls"] == 4
+    assert error.value.report["dft_calls"] == 4
     assert error.value.report["failed_queries"] == 1
-    with pytest.raises(HFCalculationError):
+    with pytest.raises(DFTCalculationError):
         backend.evaluate_with_cost(domain.reference[None], ["cal-0001"])
     assert len(calls) == 4
     assert backend.last_report["executed_calls"] == 0
@@ -125,7 +125,7 @@ def test_hf_failure_charged_and_resume_does_not_replace_point(tmp_path, monkeypa
         backend.evaluate_with_cost(altered[None], ["cal-0001"])
 
 
-def test_hf_alternate_guess_success_and_cost(tmp_path, monkeypatch):
+def test_dft_alternate_guess_success_and_cost(tmp_path, monkeypatch):
     domain = MolecularDomain(ammonia_record())
     calls = []
 
@@ -139,12 +139,12 @@ def test_hf_alternate_guess_success_and_cost(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", fake_run)
     backend = Psi4Energy(domain, Psi4Config(sys.executable, workers=1), tmp_path, preflight_backend=injected_preflight)
     energies, report = backend.evaluate_with_cost(domain.reference[None], ["validation-0001"])
-    assert energies[0] < -30000 and report["hf_calls"] == 2
+    assert energies[0] < -30000 and report["dft_calls"] == 2
     assert report["queries"][0]["retries"] == 1
     assert np.isclose(report["cpu_seconds"], .02)
 
 
-def test_default_hf_preflight_is_fatal_before_any_geometry_and_uses_run_cwd(tmp_path, monkeypatch):
+def test_default_dft_preflight_is_fatal_before_any_geometry_and_uses_run_cwd(tmp_path, monkeypatch):
     domain = MolecularDomain(ammonia_record())
     calls = []
 
@@ -153,15 +153,15 @@ def test_default_hf_preflight_is_fatal_before_any_geometry_and_uses_run_cwd(tmp_
         assert "--preflight" in command and "--worker" not in command
         assert Path(kwargs["cwd"]).is_relative_to(tmp_path)
         output = Path(command[command.index("--output") + 1])
-        output.write_text(json.dumps({"success": False, "failure_kind": "fatal_environment", "HF_calls": 0,
+        output.write_text(json.dumps({"success": False, "failure_kind": "fatal_environment", "DFT_calls": 0,
                                       "error": "ModuleNotFoundError: No module named psi4"}))
         return subprocess.CompletedProcess(command, 2)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    with pytest.raises(HFEnvironmentError) as error:
+    with pytest.raises(DFTEnvironmentError) as error:
         Psi4Energy(domain, Psi4Config(sys.executable, workers=1), tmp_path)
     assert len(calls) == 1
-    assert error.value.report["hf_calls"] == 0
+    assert error.value.report["dft_calls"] == 0
     assert "ModuleNotFoundError" in error.value.report["preflight"]["error"]
     assert not list(tmp_path.glob("query-*"))
 
@@ -179,14 +179,14 @@ def test_runtime_fatal_worker_stops_retry_sequence_and_queued_points(tmp_path, m
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     backend = Psi4Energy(domain, Psi4Config(sys.executable, workers=1), tmp_path, preflight_backend=injected_preflight)
-    with pytest.raises(HFEnvironmentError) as error:
+    with pytest.raises(DFTEnvironmentError) as error:
         backend.evaluate_with_cost(np.repeat(domain.reference[None], 3, axis=0), ["a", "b", "c"])
     assert len(calls) == 1
     assert error.value.report["scf_calls"] == 0
-    assert error.value.report["hf_calls"] == 1
+    assert error.value.report["dft_calls"] == 1
     assert error.value.report["not_started_queries"] == 2
     assert not (tmp_path / "a" / "attempt-1").exists()
-    with pytest.raises(HFEnvironmentError):
+    with pytest.raises(DFTEnvironmentError):
         backend.evaluate(domain.reference[None])
     assert len(calls) == 1
 
@@ -293,7 +293,7 @@ def test_preparation_preserves_all_formal_identities_and_mapping(tmp_path):
         assert identity["inchikey"] == key
         assert identity["main_torsion_indices"] == torsion
         assert identity["atom_maps"] == list(range(1, len(identity["symbols"])+1))
-        assert identity["HF_permitted"] is False
+        assert identity["DFT_permitted"] is False
         xyz = read_xyz(tmp_path / molecule / "conf-000.xyz", identity["symbols"])
         bases, zmat = build_zmatrix(identity["atomic_numbers"], identity["bonds"], xyz)
         assert len(zmat) == len(identity["symbols"])-3
@@ -462,7 +462,6 @@ def test_batched_mace_and_aimnet2_chunking_costs_and_autograd(tmp_path, monkeypa
     empty_e, empty_c = pot2.evaluate_with_cost(np.empty((0, 3, 3)))
     assert empty_e.shape == (0,) and empty_c == []
 
-    # Batched AIMNet2Mean chunking, member cost accounting, and non-finite error check
     class FakeAIMNetCalc:
         def __init__(self, scale):
             self.scale = scale
@@ -509,7 +508,7 @@ def test_batched_mace_and_aimnet2_chunking_costs_and_autograd(tmp_path, monkeypa
 
 
 def test_gpu4pyscf_backend_retries_caches_and_enforces_single_engine_lock(tmp_path):
-    from deltatilt.backends import GPU4PySCFConfig, GPU4PySCFEnergy, build_hf_backend
+    from deltatilt.backends import GPU4PySCFConfig, GPU4PySCFEnergy, build_dft_backend
     from deltatilt.backends.pyscf_gpu import gpu4pyscf_contract
 
     domain = MolecularDomain(ammonia_record())
@@ -523,7 +522,7 @@ def test_gpu4pyscf_backend_retries_caches_and_enforces_single_engine_lock(tmp_pa
 
     def gpu_preflight(config, ctrs, folder):
         assert len(ctrs) == 4 and folder.is_dir()
-        return {"success": True, "pyscf_version": config.version, "gpu4pyscf_version": "1.3.0", "HF_calls": 0}
+        return {"success": True, "pyscf_version": config.version, "gpu4pyscf_version": "1.3.0", "DFT_calls": 0}
 
     worker_calls = []
 
@@ -535,15 +534,15 @@ def test_gpu4pyscf_backend_retries_caches_and_enforces_single_engine_lock(tmp_pa
         return {"success": True, "energy_hartree": -56.0, "scf_started": True,
                 "cpu_seconds": 0.02, "compute_seconds": 0.02}
 
-    hf_dir = tmp_path / "hf"
+    dft_dir = tmp_path / "dft"
     cfg = GPU4PySCFConfig(sys.executable, workers=2, threads=1)
-    backend = GPU4PySCFEnergy(domain, cfg, hf_dir, preflight_backend=gpu_preflight, worker_backend=gpu_worker)
+    backend = GPU4PySCFEnergy(domain, cfg, dft_dir, preflight_backend=gpu_preflight, worker_backend=gpu_worker)
     second_geom = domain.reference.copy()
     second_geom[0, 2] = 0.0
     geoms = np.stack([domain.reference, second_geom], axis=0)
     energies, report = backend.evaluate_with_cost(geoms, ["ref-0001", "ref-0002"])
     assert energies.shape == (2,) and np.all(energies < -30000)
-    assert report["hf_calls"] == 4 and report["executed_calls"] == 4
+    assert report["dft_calls"] == 4 and report["executed_calls"] == 4
     assert all(q["retries"] == 1 for q in report["queries"])
     assert len(worker_calls) == 4
 
@@ -556,12 +555,11 @@ def test_gpu4pyscf_backend_retries_caches_and_enforces_single_engine_lock(tmp_pa
     with pytest.raises(ValueError, match="恢复输入改变"):
         backend.evaluate_with_cost(altered[None], ["ref-0001"])
 
-    # Same-directory dispatch works for matching backend/grid, and blocks cross-engine or cross-grid mixing
-    dispatched = build_hf_backend(domain, {"backend": "gpu4pyscf", "python": sys.executable, "workers": 2, "threads": 1},
-                                  hf_dir, preflight_backend=gpu_preflight, worker_backend=gpu_worker)
+    dispatched = build_dft_backend(domain, {"backend": "gpu4pyscf", "python": sys.executable, "workers": 2, "threads": 1},
+                                  dft_dir, preflight_backend=gpu_preflight, worker_backend=gpu_worker)
     assert isinstance(dispatched, GPU4PySCFEnergy)
     with pytest.raises(ValueError, match="禁止混用"):
-        Psi4Energy(domain, Psi4Config(sys.executable, workers=1), hf_dir, preflight_backend=injected_preflight)
+        Psi4Energy(domain, Psi4Config(sys.executable, workers=1), dft_dir, preflight_backend=injected_preflight)
     with pytest.raises(ValueError, match="禁止混用"):
-        GPU4PySCFEnergy(domain, GPU4PySCFConfig(sys.executable, workers=1, tight=True), hf_dir,
+        GPU4PySCFEnergy(domain, GPU4PySCFConfig(sys.executable, workers=1, tight=True), dft_dir,
                         preflight_backend=gpu_preflight, worker_backend=gpu_worker)

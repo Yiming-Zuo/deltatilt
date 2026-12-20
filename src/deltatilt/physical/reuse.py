@@ -1,4 +1,3 @@
-"""Regional estimators and paired label budgets (main text §§3.4, 4.5)."""
 
 import numpy as np
 from scipy.special import expit, logsumexp
@@ -14,7 +13,6 @@ def summarize(log_i, rt=0.59616):
 
 
 def estimates(early, production, base_mass, mass, rt=0.59616):
-    """Each block contains region, log(f/q_pre), and phi @ alpha, in acquisition order."""
     blocks = []
     for region, weight, tilt in (early, production):
         r, w, t = map(np.asarray, (region, weight, tilt))
@@ -36,7 +34,6 @@ def estimates(early, production, base_mass, mass, rt=0.59616):
         a, b = np.log(base_mass[i]), np.log(mass[i])
         lp = logsumexp(w + t) + b - np.log(n)
         logs["P"].append(lp)
-        # Fixed weight uses N/2 even when the deployed quota is asymmetric.
         logs["F"].append(np.logaddexp(logsumexp(w0) + a, lp + np.log(N / 2)) - np.log(n0 + N / 2))
         denominator = np.logaddexp(np.log(n0) - a, np.log(n) - b - np.r_[t0, t])
         logs["M"].append(logsumexp(np.r_[w0, w] - denominator))
@@ -44,7 +41,6 @@ def estimates(early, production, base_mass, mass, rt=0.59616):
 
 
 def crossfit_plan(candidate, data, dictionary, cert, base_mass, settings, rt):
-    """Pool out-of-fold second moments with each fold's own normalizer."""
     if candidate.name != "base" and len(candidate.fold_alpha) != 4:
         raise ValueError("Four held-out predictions required")
     folds = folds_by_region(data.region, data.sample_ids)
@@ -80,7 +76,6 @@ def crossfit_plan(candidate, data, dictionary, cert, base_mass, settings, rt):
 
 
 def equal_error(labels, mse, target):
-    """First downward crossing. Never extrapolate beyond the observed prefixes."""
     x, y = np.asarray(labels, float), np.asarray(mse, float)
     if (
         x.ndim != 1
@@ -103,11 +98,10 @@ def equal_error(labels, mse, target):
 
 
 def panel_curves(results):
-    """All paired deployments, with no complete-case selection."""
     if set(results) != {"F1", "F2", "F3", "F4"}:
         raise ValueError("Four confirmation systems required")
     curves = {}
-    for method in ("ss", "mv"):
+    for method in ("ss", "delta"):
         for estimator in ("P", "M"):
             rows = []
             for mol in results.values():
@@ -126,7 +120,7 @@ def panel_curves(results):
     output = {}
     for e in ("P", "M"):
         matches = []
-        for i, target in enumerate(curves["mv", e]):
+        for i, target in enumerate(curves["delta", e]):
             match = equal_error(budgets, curves["ss", e], target)
             match["label_ratio"] = float(budgets[i] / match["labels"])
             ratios = []
@@ -137,7 +131,7 @@ def panel_curves(results):
                         summary.get(m, {}).get(f"prefix_{n}", {}).get("mean_incremental_seconds")
                         for n in PREFIXES
                     ]
-                    for m in ("ss", "mv")
+                    for m in ("ss", "delta")
                 ]
                 if match["bound"] == "equal" and all(t is not None and t > 0 for row in times for t in row):
                     ratios.append(times[1][i] / np.interp(match["labels"], budgets, times[0]))
@@ -148,7 +142,7 @@ def panel_curves(results):
         output[e] = dict(
             labels=budgets.tolist(),
             ss=curves["ss", e].tolist(),
-            delta=curves["mv", e].tolist(),
+            delta=curves["delta", e].tolist(),
             ss_at_delta=matches,
         )
     return output
@@ -158,11 +152,10 @@ PREFIXES = (512, 1024, 1536, 2048, 3072, 4096, 6144, 8192)
 
 
 def crossfit_summary(results):
-    """One selection per group, four independent production batches per selection."""
     if set(results) != {"F1", "F2", "F3", "F4"}:
         raise ValueError("Incomplete confirmation panel")
     report = {}
-    for method in ("ss", "mv"):
+    for method in ("ss", "delta"):
         counts = []
         errors = {"P": [], "M": []}
         for molecule in results.values():
@@ -183,5 +176,5 @@ def crossfit_summary(results):
         report[method] = dict(
             mean_labels=768 + float(np.mean(counts)), mse={e: float(np.mean(v)) for e, v in errors.items()}
         )
-    report["label_ratio"] = report["mv"]["mean_labels"] / report["ss"]["mean_labels"]
+    report["label_ratio"] = report["delta"]["mean_labels"] / report["ss"]["mean_labels"]
     return dict(status="complete", **report)

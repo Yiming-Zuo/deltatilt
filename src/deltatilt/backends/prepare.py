@@ -32,7 +32,7 @@ def validate_frozen_identity(molecule, domain):
     if (record.get("molecule") != molecule or record.get("inchikey") != key
             or record.get("main_torsion_indices") != rotor):
         raise ValueError("分子标签、连接/立体身份或原子映射与冻结物理对象不一致")
-    if record.get("status") != "frozen" or record.get("HF_permitted") is not True:
+    if record.get("status") != "frozen" or record.get("DFT_permitted") is not True:
         raise ValueError("需要冻结的分子域才能进行物理查询")
 
 
@@ -92,7 +92,7 @@ def prepare_conformers(molecule, output_dir, seed=1024, count=16):
                 "bonds": [[b.GetBeginAtomIdx(), b.GetEndAtomIdx(), b.GetBondTypeAsDouble()] for b in mol.GetBonds()],
                 "declared_carbon_stereo": declared, "main_torsion_indices": torsion,
                 "rdkit_version": rdkit.__version__, "seed": seed, "conformer_count": count,
-                "status": "prepared", "HF_permitted": False}
+                "status": "prepared", "DFT_permitted": False}
     _write(identity_path, identity)
     return identity
 
@@ -132,7 +132,7 @@ def optimize_xtb(input_dir, executable, threads=4, timeout_seconds=3600):
         input_xyz = read_xyz(input_dir / f"{name}.xyz", identity["symbols"])
         if (folder / "request.json").exists():
             raise RuntimeError(f"xTB 运行状态不明，需检查后恢复: {folder}")
-        command = [executable, str(input_dir / f"{name}.xyz"), "--gfn", "2", "--chrg", "0", "--uhf", "0", "--opt", "tight"]
+        command = [executable, str(input_dir / f"{name}.xyz"), "--gfn", "2", "--chrg", "0", "--udft", "0", "--opt", "tight"]
         _write(folder / "request.json", {"xyz": input_xyz.tolist(), "command": command, "threads": threads})
         env = {**os.environ, **{key: str(threads) for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS")}}
         start = time.perf_counter()
@@ -200,7 +200,7 @@ def freeze_domain(input_dir):
     record = {**identity, "reference_angstrom": xyz.tolist(), "reference_conformer": reference["name"],
               "base_atoms": bases, "z_matrix": zmat, "carbon_stereocenters": stereo,
               "covalent_radii_angstrom": [radii[z] for z in identity["atomic_numbers"]],
-              "status": "frozen", "HF_permitted": True, "xtb_version": "6.7.1"}
+              "status": "frozen", "DFT_permitted": True, "xtb_version": "6.7.1"}
     domain = MolecularDomain(record)
     _write(frozen, record)
     return domain

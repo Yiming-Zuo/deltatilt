@@ -8,10 +8,10 @@ from deltatilt.physical.statistics import Interval
 def test_negative_second_moment_set_is_not_zero_risk():
     from deltatilt.panel_workflow import _risk_interval
     reference = {
-        "labels": ["I/0", "I/1", "K/g0/mv/0", "K/g0/mv/1"],
+        "labels": ["I/0", "I/1", "K/g0/delta/0", "K/g0/delta/1"],
         "integral_intervals": [Interval(.5, .5), Interval(.5, .5), Interval(.1, .1), Interval(.1, .1)],
     }
-    assert _risk_interval(reference, "g0/mv", 4) is None
+    assert _risk_interval(reference, "g0/delta", 4) is None
 
 
 def _laplace_fixture(inconsistent=False, incompatible_status=False):

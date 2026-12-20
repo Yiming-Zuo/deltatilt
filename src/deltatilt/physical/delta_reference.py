@@ -1,4 +1,3 @@
-"""Shared regional reference moments and their joint uncertainty."""
 
 import numpy as np
 from .paired_delta import control_pilot, nested_reference, reference_columns
@@ -7,7 +6,7 @@ from .paired_delta import control_pilot, nested_reference, reference_columns
 class ReferenceMoments:
     def __init__(
         self,
-        pilot_hf,
+        pilot_dft,
         pilot_ml,
         pilot_t,
         cheap_ml,
@@ -35,9 +34,9 @@ class ReferenceMoments:
         if any(j < 0 or j >= len(quotas) for j in tested):
             raise ValueError("Reference risk diagnostic index out of range")
         self.cols = [0, 1] + [2 + 2 * i + r for i in tested for r in (0, 1)]
-        self.offset_g, self.offset_h = float(np.max(pilot_hf)), float(np.max(pilot_ml))
+        self.offset_g, self.offset_h = float(np.max(pilot_dft)), float(np.max(pilot_ml))
         self.gpilot = reference_columns(
-            pilot_hf - self.offset_g,
+            pilot_dft - self.offset_g,
             pilot_t,
             self.masses,
             self.quotas,
@@ -64,7 +63,6 @@ class ReferenceMoments:
                 scale = np.sqrt(np.mean(x * x, axis=0))
                 scale[scale < 1e-10] = 1.0
                 xs = x / scale
-                # Pilot-frozen regularization in standardized coordinates, also safe for duplicate adopted states.
                 beta = np.linalg.solve(
                     xs.T @ xs + 0.01 * len(xs) * np.eye(xs.shape[1]), xs.T @ y
                 )
@@ -94,7 +92,6 @@ class ReferenceMoments:
         self.prefix_jac = np.concatenate(first)
 
     def _unit_values(self, tilts):
-        """q_jR/r_R has known conditional mean one for exact regional masses."""
         zeros = np.zeros(tilts.shape[:2])
         w, jac = reference_columns(
             zeros,
@@ -123,13 +120,13 @@ class ReferenceMoments:
             j[:, r::2] -= np.einsum("nkd,kj->njd", grads[:, r], beta, optimize=True)
         return v, j
 
-    def look(self, hf, *, rt=0.59616, population_scope="molecule"):
-        n = len(hf)
+    def look(self, dft, *, rt=0.59616, population_scope="molecule"):
+        n = len(dft)
         M = len(self.h)
         if n > len(self.prefix_jac) or n >= M:
             raise ValueError("Unsupported reference prefix")
         g, j = reference_columns(
-            hf - self.offset_g,
+            dft - self.offset_g,
             self.cheap_t[:n],
             self.masses,
             self.quotas,
@@ -158,7 +155,7 @@ class ReferenceMoments:
             stats["risk_tails"] = joint["tails"]
         stats["risk_tail_eligible"] = bool(all_ok)
         stats.update(
-            n_hf=2 * n,
+            n_dft=2 * n,
             n_cheap=2 * M,
             M_over_n=M / n,
             control_coefficients=self.b.tolist(),

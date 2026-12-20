@@ -141,7 +141,7 @@ class AnalyticSystem:
         self.temperature = float(temperature)
         self.rt = R_KCAL * self.temperature
         self.domain = AnalyticDomain()
-        self.hf = AnalyticEnergy(self)
+        self.dft = AnalyticEnergy(self)
         self.source_adapters = [AnalyticEnergy(self, index) for index in range(4)]
 
     def _base(self, y):

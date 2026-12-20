@@ -1,4 +1,3 @@
-"""Same-budget comparators, SI S2.5. Energies are reduced and densities use dy."""
 
 from dataclasses import dataclass
 import numpy as np
@@ -18,7 +17,6 @@ def target(data):
 
 
 def source_control(pilot, count=3, target_weighted=False):
-    """Fit energy differences with an intercept. The returned callable predicts reduced energies."""
     x = pilot.source_u
     u = target(pilot)
     if count == 4 and not target_weighted:
@@ -86,7 +84,6 @@ def kernel_control(pilot, dictionary):
 
 
 def validate_kernel(model, pilot, held, bank):
-    """Use the bounded residual of the corrected energy relative to q0."""
 
     def residual(d):
         return model(d) + d.log_pre - d.log_jac
@@ -136,7 +133,6 @@ def integrate(data, log_q, rt=0.59616):
 
 
 def nested_cv(control, pilot, pilot_log_q, main, main_log_q, cheap, cheap_log_q, rt=0.59616):
-    """First n regional cheap observations carry DFT. Return unresolved for nonpositive integrals."""
     gt = pilot.log_f - pilot_log_q
     ht = pilot.log_jac - control(pilot) - pilot_log_q
     g = main.log_f - main_log_q
@@ -174,7 +170,6 @@ def combine(validation_cv, production_cv, rt=0.59616):
 
 
 def integrated_time(trace):
-    """Initial positive pairs of empirical autocorrelations from a separate pilot chain."""
     x = np.asarray(trace, float)
     if len(x) < 16 or not np.isfinite(x).all():
         raise ValueError("Need a finite diagnostic chain")
@@ -187,7 +182,6 @@ def integrated_time(trace):
 
 
 def independence_indices(log_ratios, rng, *, n=512, pilot=4096):
-    """Regional iid q0 proposals. Repeated chain states remain repeated observations."""
     x = np.asarray(log_ratios, float)
     if x.ndim != 1 or not np.isfinite(x).all() or len(x) <= pilot or n < 1:
         raise ValueError("Invalid independence sampler stream")
@@ -211,7 +205,6 @@ def independence_indices(log_ratios, rng, *, n=512, pilot=4096):
 
 
 def indirect(control, mass_bank, proposals, label, rng, *, n=512, pilot=4096, rt=0.59616):
-    """label(indices) returns reduced DFT energies in chain order, including repeats."""
     log_mass = mass_bank.log_jac - control(mass_bank) - mass_bank.log_pre
     cv = control(proposals)
     ratio = proposals.log_jac - cv - proposals.log_pre
@@ -243,7 +236,6 @@ def run_comparators(
     cheap_count=2**18,
     chain_pilot=4096,
 ):
-    """Optional side analysis. New DFT queries are separate from the primary deployment."""
     from .calibration import CalibrationData
     from ..sampling.rejection import regional_sample
     from ..queries import CandidateFeatures
@@ -276,7 +268,7 @@ def run_comparators(
         )
 
     def dft(y):
-        return workflow.queries.hf_values(y, role=role)[1]
+        return workflow.queries.dft_values(y, role=role)[1]
 
     def draw(n, fn=None, alpha=()):
         if fn is None:
@@ -325,7 +317,6 @@ def run_comparators(
         result[key + "_cv"] = nested_cv(
             model, cal, pilot_q, labelled, logq(labelled, base_mass), pool, logq(pool, base_mass)
         )
-    # Independent validation normalizer and separate production normalizer for the KRR proposal.
     norm = data(draw(cheap_count), np.arange(2 * cheap_count), required=(0,))
     decision, tilt = validate_kernel(controls["kernel"], cal, held, norm)
 
@@ -378,7 +369,6 @@ def run_comparators(
         result[key + "_tilted_P"] = p
         result[key + "_tilted_all"] = combine(v, p)
     del prod_pool, held_pool
-    # q_pre restricted to the union of the two sets preserves their relative masses.
     y = np.vstack(
         [base.sample_pre(min(4096, 4 * cheap_count - i), rng) for i in range(0, 4 * cheap_count, 4096)]
     )
@@ -398,7 +388,6 @@ def run_comparators(
 
 
 def budget_report(panel):
-    """Aggregate every paired batch. Missing or failed estimators never reduce the denominator."""
     if set(panel) != {"F1", "F2", "F3", "F4"}:
         raise ValueError("Four confirmation molecules required")
     rows = []
@@ -411,7 +400,7 @@ def budget_report(panel):
                 raise ValueError("Expected four batches")
             for batch in group["production"]:
                 estimates = dict(batch.get("comparators", {}))
-                for arm in ("ss", "mv"):
+                for arm in ("ss", "delta"):
                     record = batch["methods"][arm]
                     n = record["endpoints"]["equal_budget"]["n"]
                     estimates.update({f"{arm}_{e}": v for e, v in record["reuse"][str(n)].items()})
@@ -422,5 +411,5 @@ def budget_report(panel):
     return dict(
         deployments=len(rows),
         mse=mse,
-        ratio_to_delta_P={k: v / mse["mv_P"] for k, v in mse.items()} if mse["mv_P"] > 0 else None,
+        ratio_to_delta_P={k: v / mse["delta_P"] for k, v in mse.items()} if mse["delta_P"] > 0 else None,
     )

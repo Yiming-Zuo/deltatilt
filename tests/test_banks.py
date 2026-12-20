@@ -64,7 +64,7 @@ def test_partition_role_independence_and_cached_resume(tmp_path):
     np.testing.assert_allclose(infrastructure["base_mass_point"],
                                [(infrastructure["optimization"].region == r).mean() for r in (0, 1)])
     candidates = [Candidate("base", np.empty(0)), Candidate("ss", np.zeros(130)),
-                  Candidate("mv", np.zeros(132), variant="mv"),
+                  Candidate("delta", np.zeros(132), variant="delta"),
                   Candidate("equal_energy", np.zeros(130), source=4, variant="equal_energy")]
     probe = next(manager._slices("calibration_bank", 0, *partition["optimization_pair_slice"]))
     sources = manager._source_values("calibration_bank", 0, probe, (0, 1, 2, 3), "optimization")
@@ -75,7 +75,7 @@ def test_partition_role_independence_and_cached_resume(tmp_path):
         np.testing.assert_allclose(blocks[candidate.name].reshape(expected.shape), expected)
     result = manager.evaluate(candidates, "calibration_bank")
     assert result["point_gate"]
-    assert result["method_stops"] == {"ss": 0, "mv": 0}
+    assert result["method_stops"] == {"ss": 0, "delta": 0}
     assert result["certificates"]["base"]["pair_count"] == 256 - partition["certificate_pair_slice"][0]
     count = len(queries)
     resumed = BankManager(base, tmp_path, 765, 1, 0, settings, system.certificates(), query)
@@ -96,7 +96,7 @@ def test_five_looks_keep_controls_and_do_not_claim_total_constant_gate(tmp_path)
                     chunk_pairs=19, delta=0.05, point_tolerance=0)
     manager = BankManager(base, tmp_path, 456, 1, 0, settings, system.certificates(), query)
     result = manager.evaluate([Candidate("base", np.empty(0))], "validation_bank",
-                              method_requirements={"ss": {"base"}, "mv": {"base"}}, force_all_looks=True)
+                              method_requirements={"ss": {"base"}, "delta": {"base"}}, force_all_looks=True)
     assert len(result["looks"]) == 5
     assert result["status"] == "constant_precision_unresolved"
     assert result["five_percent_gate"].startswith("unresolved")
@@ -111,14 +111,14 @@ def test_five_looks_keep_controls_and_do_not_claim_total_constant_gate(tmp_path)
 
 
     replay = manager.evaluate([Candidate("base", np.empty(0))], "validation_bank",
-                              method_requirements={"ss": {"base"}, "mv": {"base"}},
+                              method_requirements={"ss": {"base"}, "delta": {"base"}},
                               stop_callback=stop_after_second, stop_identity={"test_policy": "second_prefix"})
     assert visits == [0, 1]
     assert replay["callback_stopped_at"] == 1 and len(replay["looks"]) == 2
     assert replay["replayed_completed_look_set"]
     visits.clear()
     manager.evaluate([Candidate("base", np.empty(0))], "validation_bank",
-                     method_requirements={"ss": {"base"}, "mv": {"base"}},
+                     method_requirements={"ss": {"base"}, "delta": {"base"}},
                      stop_callback=stop_after_second, stop_identity={"test_policy": "second_prefix"})
     assert visits == [0, 1]
 

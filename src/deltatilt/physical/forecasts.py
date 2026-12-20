@@ -1,4 +1,3 @@
-"""Separate information sets for the S3.2 partner and sign forecasts."""
 
 import numpy as np
 from scipy.special import softmax, logsumexp
@@ -26,7 +25,6 @@ def directions(phi, h=0.4):
 
 
 def before_labels(proxy_energy, log_jac_over_q, region, phi):
-    # Candidate order is base, +same, -same, +cross, -cross.
     lw = log_jac_over_q - proxy_energy
     risks = [mismatch(lw, t, region)["J"] for t in directions(phi)]
     return dict(choice=int(np.argmin(risks)), J=risks)
@@ -128,7 +126,7 @@ def refit_risks(ss_deployed, dictionary, cal, optimization, base_mass, diagnosti
             base_mass,
             grid=grid,
             risk_estimator="second_moment",
-            variants=("same_family", "cross_family", "mv"),
+            variants=("same_family", "cross_family", "delta"),
         )
 
     def risk(c):
@@ -156,7 +154,7 @@ def objective_risks(group, reference, dictionary, diagnostic):
 
     if len(diagnostic.region) != 65536 or np.count_nonzero(diagnostic.region == 0) != 32768:
         raise ValueError("Expected 32768 diagnostic observations per region")
-    if reference["n_hf"] != 2048 or not reference["local_ok"]:
+    if reference["n_dft"] != 2048 or not reference["local_ok"]:
         raise ValueError("Independent reference unresolved")
     stats = reference["reference_result"]
     risks = dict(zip(reference["state_names"], stats["state_risks"], strict=True))

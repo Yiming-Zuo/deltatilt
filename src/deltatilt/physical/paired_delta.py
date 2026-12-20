@@ -1,4 +1,3 @@
-"""Stratified paired delta inference for regional importance sampling."""
 
 import math
 from functools import lru_cache
@@ -8,7 +7,6 @@ from scipy.stats import norm, t as student_t, chi2
 
 
 def weight_check(x):
-    """Pareto k is diagnostic only; estimates always use the original unsmoothed observations."""
     from arviz import psislw
 
     x = np.asarray(x, dtype=float)
@@ -43,7 +41,6 @@ def weight_check(x):
 
 
 def cluster_cov(increments, ids=None):
-    """Covariance of an estimator whose row increments already include their 1/n scaling."""
     a = np.asarray(increments, dtype=float)
     if a.ndim == 1:
         a = a[:, None]
@@ -62,7 +59,6 @@ def cluster_cov(increments, ids=None):
 
 
 def bank_moments(region, tilts, pair_ids=None):
-    """Unconditional A_jR on the preproposal bank, keeping invalid proposals in the denominator."""
     region, tilts = np.asarray(region), np.asarray(tilts, dtype=float)
     if tilts.ndim != 2 or tilts.shape[1] != len(region):
         raise ValueError("Bank shape mismatch")
@@ -120,7 +116,6 @@ def validation(
         or critical <= 0
     ):
         raise ValueError("Invalid frozen validation inputs")
-    # Each component is stratified risk divided by the common positive p²(1−p)².
     estimates = np.zeros(len(names))
     cov = np.zeros((len(names), len(names)))
     bank_influence = np.zeros((len(bank_region), len(names)))
@@ -174,14 +169,14 @@ def validation(
 
 def deployment_decision(region, log_w, tilts, quotas, bank_region, bank_tilts, names, **kwargs):
     """Algorithm 1 requires both comparisons, unlike a single comparator screen."""
-    missing = sorted({"base", "ss", "mv"} - set(names))
+    missing = sorted({"base", "ss", "delta"} - set(names))
     if missing:
         return {"status": "unresolved", "reason": "missing_state", "missing": missing}
     try:
         result = validation(region, log_w, tilts, quotas, bank_region, bank_tilts, names, **kwargs)
     except (ValueError, FloatingPointError, OverflowError) as exc:
         return {"status": "unresolved", "reason": "bound_unavailable", "detail": str(exc)}
-    for key in ("ss_vs_base", "mv_vs_selected"):
+    for key in ("ss_vs_base", "delta_vs_selected"):
         contrast = result["comparisons"][key]
         if not np.isfinite([contrast["point"], contrast["se"]]).all() or (
             contrast["eligible"] and not np.isfinite(contrast["upper"])
@@ -191,7 +186,6 @@ def deployment_decision(region, log_w, tilts, quotas, bank_region, bank_tilts, n
 
 
 def adoption_decision(names, estimates, covariance, tail, *, critical=1.645):
-    """Apply the two ordered comparisons to the joint sufficient statistics of one deployment."""
     names = list(names)
     estimates = np.asarray(estimates, dtype=float)
     cov = np.asarray(covariance, dtype=float)
@@ -234,29 +228,29 @@ def adoption_decision(names, estimates, covariance, tail, *, critical=1.645):
         else {"eligible": False, "upper": None, "reason": "ss_unavailable"}
     )
     base = "ss" if below(vss) else "base"
-    if "mv" not in names:
+    if "delta" not in names:
         return {
             "baseline": base,
-            "multiview": base,
+            "delta": base,
             "direction": "undecided",
             "critical": float(critical),
             "comparisons": {"ss_vs_base": vss},
             "tails": tail,
         }
-    vm = contrast("mv", base, 0.95)
+    vm = contrast("delta", base, 0.95)
     if "ss" not in names:
         return {
             "baseline": base,
-            "multiview": "mv" if below(vm) else base,
+            "delta": "delta" if below(vm) else base,
             "direction": "undecided",
             "critical": float(critical),
-            "comparisons": {"ss_vs_base": vss, "mv_vs_selected": vm},
+            "comparisons": {"ss_vs_base": vss, "delta_vs_selected": vm},
             "tails": tail,
         }
-    benefit = contrast("mv", "ss", 0.95)
-    harm = contrast("ss", "mv", 1.0)
-    lowerflat = contrast("ss", "mv", 1 / 0.95)
-    upperflat = contrast("mv", "ss", 1.05)
+    benefit = contrast("delta", "ss", 0.95)
+    harm = contrast("ss", "delta", 1.0)
+    lowerflat = contrast("ss", "delta", 1 / 0.95)
+    upperflat = contrast("delta", "ss", 1.05)
     label = (
         "beneficial"
         if below(benefit)
@@ -272,7 +266,7 @@ def adoption_decision(names, estimates, covariance, tail, *, critical=1.645):
     )
     return {
         "baseline": base,
-        "multiview": "mv" if below(vm) else base,
+        "delta": "delta" if below(vm) else base,
         "direction": label,
         "critical": float(critical),
         "risk_without_common_factor": dict(zip(names, estimates.tolist())),
@@ -280,9 +274,9 @@ def adoption_decision(names, estimates, covariance, tail, *, critical=1.645):
         "tails": tail,
         "comparisons": {
             "ss_vs_base": vss,
-            "mv_vs_selected": vm,
-            "mv_vs_ss": benefit,
-            "ss_vs_mv_harm": harm,
+            "delta_vs_selected": vm,
+            "delta_vs_ss": benefit,
+            "ss_vs_delta_harm": harm,
             "flat_low": lowerflat,
             "flat_high": upperflat,
         },
@@ -325,7 +319,6 @@ def nested_reference(
     use_control=True,
     raw_tail_data=None,
 ):
-    """Rows are independent C/O pairs; columns 0,1 are regional integrals, other columns may be K's."""
     g, h, b = np.asarray(target, float), np.asarray(cheap, float), np.asarray(b, float)
     n, M = len(g), len(h)
     if (
@@ -397,25 +390,24 @@ def nested_reference(
     }
 
 
-def panel_ratio(mv, ss, *, alpha=0.025 / 3, reference_variance=0.0):
-    """Ratio of equal-molecule means; each cell is a paired C/V-group mean, including all its batches."""
-    mv, ss = np.asarray(mv, float), np.asarray(ss, float)
+def panel_ratio(delta_arm, ss, *, alpha=0.025 / 3, reference_variance=0.0):
+    delta_arm, ss = np.asarray(delta_arm, float), np.asarray(ss, float)
     if (
-        mv.shape != ss.shape
-        or mv.ndim != 2
-        or mv.shape[1] < 2
-        or np.any(~np.isfinite(mv + ss))
+        delta_arm.shape != ss.shape
+        or delta_arm.ndim != 2
+        or delta_arm.shape[1] < 2
+        or np.any(~np.isfinite(delta_arm + ss))
         or ss.mean() <= 0
     ):
         raise ValueError("Invalid complete paired group matrix")
-    if reference_variance < 0 or not np.isfinite(reference_variance) or mv.mean() <= 0:
+    if reference_variance < 0 or not np.isfinite(reference_variance) or delta_arm.mean() <= 0:
         raise ValueError("Invalid reference variance or numerator")
-    m, g = mv.shape
-    delta = mv / mv.mean() - ss / ss.mean()
+    m, g = delta_arm.shape
+    delta = delta_arm / delta_arm.mean() - ss / ss.mean()
     se = math.sqrt(
         float(delta.var(axis=1, ddof=1).sum() / (g * m * m)) + reference_variance
     )
-    ratio = float(mv.mean() / ss.mean())
+    ratio = float(delta_arm.mean() / ss.mean())
     return {
         "point": ratio,
         "upper": float(ratio * np.exp(student_t.isf(alpha, g - 1) * se)),
@@ -428,11 +420,6 @@ def panel_ratio(mv, ss, *, alpha=0.025 / 3, reference_variance=0.0):
 def reference_columns(
     log_f_pre, tilts, masses, quotas, *, include_risks=True, mixture_weights=None
 ):
-    """Integrands under C/O strata of the defensive mixture; columns 0 of tilts and masses denote q0.
-
-    Rows in each stratum are ordered independent draws, optionally paired across strata.
-    Repeated adopted states are retained as mixture slots, including fallbacks.
-    """
     log_f_pre = np.asarray(log_f_pre, float)
     tilts, masses, quotas = (
         np.asarray(tilts, float),
@@ -495,7 +482,6 @@ def reference_columns(
 
 def deployment_delta(log_weights, region, masses, log_mass_ratio_var, *, rt=0.59616,
                      alpha=.05, validation_backup=None):
-    """Single-deployment interval. An optional, separately budgeted V interval can cover a P-tail warning."""
     logs, region = np.asarray(log_weights,float),np.asarray(region)
     masses=np.asarray(masses,float)
     if (not len(logs) or logs.shape!=region.shape or not np.isin(region,(0,1)).all() or
@@ -512,8 +498,6 @@ def deployment_delta(log_weights, region, masses, log_mass_ratio_var, *, rt=0.59
     u=means[0]-means[1]
     ok=all(v["pass"] for v in checks)
     if not ok:
-        # A long-tail warning remains observable and cannot substitute a different point estimate.
-        # Missing/failed labels and inadequate ESS do not qualify for recovery.
         ess_ok=all(v.get("ess",0)>=max(20,.10*v.get("n",0)) for v in checks)
         if (not ess_ok or validation_backup is None or validation_backup.get("status")!="ok" or
             validation_backup.get("origin")!="independent_validation_q0" or
@@ -536,7 +520,6 @@ def deployment_delta(log_weights, region, masses, log_mass_ratio_var, *, rt=0.59
 
 
 def validation_interval_backup(log_weights,region,masses,log_mass_ratio_var,*,rt=.59616,alpha=.025):
-    """The q0 C/O validation draws estimate the same target, independent of final production draws."""
     result=deployment_delta(log_weights,region,masses,log_mass_ratio_var,rt=rt,alpha=alpha)
     result.update(origin="independent_validation_q0",alpha=alpha)
     return result
@@ -544,7 +527,6 @@ def validation_interval_backup(log_weights,region,masses,log_mass_ratio_var,*,rt
 
 @lru_cache(maxsize=32)
 def bias_planning_factor(groups, batches, molecules, probability=0.95):
-    """Normal planning model for the upper absolute bias of G group means; final tests use the observed groups."""
     from scipy.integrate import quad
     from scipy.optimize import brentq
 
@@ -552,7 +534,6 @@ def bias_planning_factor(groups, batches, molecules, probability=0.95):
     zsim = student_t.isf((0.025 / 3) / (2 * molecules), df)
 
     def cdf(u):
-        # |Z| + t*sqrt(chi-square/df), Z independent of the estimated standard deviation.
         value, _ = quad(
             lambda z: 2 * norm.pdf(z) * chi2.cdf(df * ((u - z) / zsim) ** 2, df),
             0,
@@ -582,7 +563,6 @@ def choose_precision_count(
     halfwidth_limit=0.15,
     bias_limit=0.05,
 ):
-    """First qualifying budget. The optional planning reserve anticipates the group-level bias bound."""
     if not 0 < quota < 1 or len(chi) != 2 or min(chi) < 0 or bank_log_variance < 0:
         raise ValueError("Invalid planning moments")
     if not 0 < interval_alpha < 1:
@@ -655,7 +635,6 @@ def plan_delta(
         if not (weight_check(w)["pass"] and weight_check(k2)["pass"]):
             return {"n_star": None, "status": "planning_tail_unresolved"}
         ilog.append(np.log(base_masses[r]) + lv.max() + np.log(w.mean()))
-        # The population moment is nonnegative; use zero only for the planning approximation.
         chi.append(max(0.0, masses[r] / base_masses[r] * k2.mean() / w.mean() ** 2 - 1))
     p = expit(ilog[0] - ilog[1])
     q = candidate.k / 8

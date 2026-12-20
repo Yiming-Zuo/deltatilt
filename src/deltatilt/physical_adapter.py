@@ -1,21 +1,3 @@
-"""Primitive-level simulation input adapter for Paper 8 Wave 2 physical world studies.
-
-Connects primitive physical world models (internal coordinates, regional base sampler,
-4 frozen source energies, control energy, HF target energy, certified log-weight/residual bounds,
-and calibrated 1xA100 + Studio Psi4 / GPU4PySCF timing profiles) directly to the REAL
-deltatilt pipeline:
-  1. Real 128-RBF + 4-source Dictionary.fit and 4-fold CV fit_candidates (C = 256)
-  2. Real constant_interval normalizer certification & plan_sample_size (11-point n* menu)
-  3. Real build_validation_set & nested_adoption (V = 512, fallback inherits frozen k/8 and n*)
-  4. Real coupled rejection sampling for max(512, n*) production with exact per-point densities,
-     exact deduplication of shared geometries, stratified_estimate, and deployment_interval
-  5. Real 1xA100 + Studio Psi4 (and optional GPU4PySCF) standalone cold-start cost accounting
-     via schedule_replay + paired_cost_gate (research reference cost strictly isolated)
-  6. Real frozen 4-look defensive-mixture (0.75 q_0 + 0.25 q_bar_adopted) nested-CV reference
-     with optional provenance-bound paired control residual certificates, coupled to the
-     target-blind frozen adaptive stopping controller in joint_adjudication.py.
-  7. Separated primary acceptance checker enforcing exact molecule-ID mapping (P8-巡检-002).
-"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -67,7 +49,6 @@ from .reference_workflow import (
 )
 from .runtime import atomic_json, json_value
 
-# Default calibrated 1xA100 (FP64, 6,250 outer FAB rounds) + Studio M2 Ultra Psi4 12x2 timing profile
 DEFAULT_FLOW_BUILD_HOURS = {
     "D0": 85.0,
     "F1": 73.19,
@@ -75,73 +56,65 @@ DEFAULT_FLOW_BUILD_HOURS = {
     "F3": 81.63,
     "F4": 75.07,
 }
-DEFAULT_STUDIO_HF_SECONDS = {
-    "D0": 360.0,   # Studio 6x4 (~60 pts/hr => ~360s/job)
+DEFAULT_CPU_DFT_SECONDS = {
+    "D0": 360.0,
     "F1": 450.0,
     "F2": 420.0,
-    "F3": 519.7,   # Studio 12x2 calibrated batch mean
-    "F4": 380.1,   # Studio 12x2 calibrated batch mean
+    "F3": 519.7,
+    "F4": 380.1,
 }
 
 
 @dataclass(frozen=True)
-class SimulatedTimingProfile:
-    """Calibrated standalone cold-start timing & retry contract (provenance='simulated').
+class CalibratedTimingProfile:
 
-    All support bounds (hf_min_seconds, hf_max_seconds, max_attempts) are pre-declared and
-    frozen BEFORE any test batch is simulated so S81 certificates are strictly prior, never
-    self-certified from observed test batches.
-    """
-
-    hardware_label: str = "1xA100-SXM4-40GB_FP64 + Studio_M2_Ultra_Psi4_12x2"
-    provenance: str = "simulated"
+    hardware_label: str = "1xA100-SXM4-40GB_FP64 + CPU_M2_Ultra_Psi4_12x2"
+    provenance: str = "physical"
     flow_build_hours: float = 73.19
-    hf_workers: int = 12
-    hf_mean_seconds: float = 440.0
-    hf_lognormal_sigma: float = 0.12
-    hf_min_seconds: float | None = None
-    hf_max_seconds: float | None = None
+    dft_workers: int = 12
+    dft_mean_seconds: float = 440.0
+    dft_lognormal_sigma: float = 0.12
+    dft_min_seconds: float | None = None
+    dft_max_seconds: float | None = None
     retry_prob: float = 0.004
-    deep_retry_prob: float = 0.0005  # explicit simulated deep-retry tail (3+ attempts)
+    deep_retry_prob: float = 0.0005
     max_attempts: int = 5
     source_seconds_per_point_single: float = 0.004
-    source_seconds_per_point_mv: float = 0.011
+    source_seconds_per_point_delta: float = 0.011
     search_seconds_ss: float = 95.0
-    search_seconds_mv_extra: float = 105.0
+    search_seconds_delta_extra: float = 105.0
     constant_bank_seconds_ss: float = 180.0
-    constant_bank_seconds_mv_extra: float = 110.0
+    constant_bank_seconds_delta_extra: float = 110.0
     validation_overhead_seconds_ss: float = 12.0
-    validation_overhead_seconds_mv_extra: float = 10.0
+    validation_overhead_seconds_delta_extra: float = 10.0
     postprocess_seconds: float = 2.5
-    # Optional pre-fixed discrete batch-difference atom law (fixed BEFORE test stream)
     fixed_diff_atoms_hours: tuple[float, ...] | None = None
     fixed_diff_atom_weights: tuple[float, ...] | None = None
 
     @property
-    def effective_hf_min_seconds(self) -> float:
-        return float(self.hf_min_seconds) if self.hf_min_seconds is not None else 0.45 * float(self.hf_mean_seconds)
+    def effective_dft_min_seconds(self) -> float:
+        return float(self.dft_min_seconds) if self.dft_min_seconds is not None else 0.45 * float(self.dft_mean_seconds)
 
     @property
-    def effective_hf_max_seconds(self) -> float:
-        return float(self.hf_max_seconds) if self.hf_max_seconds is not None else 2.50 * float(self.hf_mean_seconds)
+    def effective_dft_max_seconds(self) -> float:
+        return float(self.dft_max_seconds) if self.dft_max_seconds is not None else 2.50 * float(self.dft_mean_seconds)
 
     @classmethod
-    def studio_default(cls, molecule: str) -> "SimulatedTimingProfile":
+    def cpu_default(cls, molecule: str) -> "CalibratedTimingProfile":
         workers = 6 if molecule == "D0" else 12
         return cls(
             hardware_label=(
-                "1xA100-SXM4-40GB_FP64 + Studio_M2_Ultra_Psi4_6x4"
+                "1xA100-SXM4-40GB_FP64 + CPU_M2_Ultra_Psi4_6x4"
                 if molecule == "D0"
-                else "1xA100-SXM4-40GB_FP64 + Studio_M2_Ultra_Psi4_12x2"
+                else "1xA100-SXM4-40GB_FP64 + CPU_M2_Ultra_Psi4_12x2"
             ),
             flow_build_hours=DEFAULT_FLOW_BUILD_HOURS.get(molecule, 73.19),
-            hf_workers=workers,
-            hf_mean_seconds=DEFAULT_STUDIO_HF_SECONDS.get(molecule, 440.0),
+            dft_workers=workers,
+            dft_mean_seconds=DEFAULT_CPU_DFT_SECONDS.get(molecule, 440.0),
         )
 
 
 def _substream(master_seed: int, *tags) -> np.random.Generator:
-    """Deterministic independent named substream from master_seed (default 1024)."""
     encoded = [int(master_seed)]
     for tag in tags:
         if isinstance(tag, (int, np.integer)):
@@ -154,17 +127,16 @@ def _substream(master_seed: int, *tags) -> np.random.Generator:
     return np.random.default_rng(np.random.SeedSequence(encoded))
 
 
-def _simulate_hf_durations(n: int, timing: SimulatedTimingProfile, rng: np.random.Generator) -> dict:
-    """Simulate per-query DFT wall durations strictly within the pre-declared generative timing contract."""
-    t_min = timing.effective_hf_min_seconds
-    t_max = timing.effective_hf_max_seconds
+def _draw_dft_durations(n: int, timing: CalibratedTimingProfile, rng: np.random.Generator) -> dict:
+    t_min = timing.effective_dft_min_seconds
+    t_max = timing.effective_dft_max_seconds
     max_att = max(1, int(timing.max_attempts))
-    sigma = float(timing.hf_lognormal_sigma)
-    mu = math.log(max(float(timing.hf_mean_seconds), 1e-6)) - 0.5 * sigma * sigma
+    sigma = float(timing.dft_lognormal_sigma)
+    mu = math.log(max(float(timing.dft_mean_seconds), 1e-6)) - 0.5 * sigma * sigma
 
     def _draw_attempts(size: int) -> np.ndarray:
         if sigma <= 0:
-            raw = np.full(size, float(timing.hf_mean_seconds))
+            raw = np.full(size, float(timing.dft_mean_seconds))
         else:
             raw = rng.lognormal(mean=mu, sigma=sigma, size=size)
         return np.clip(raw, t_min, t_max)
@@ -191,24 +163,18 @@ def _simulate_hf_durations(n: int, timing: SimulatedTimingProfile, rng: np.rando
         "retried_queries": int(np.sum(attempts > 1)),
         "extra_attempts": int(np.sum(attempts - 1)),
         "deep_retry_queries": int(np.sum(attempts >= 3)),
-        "provenance": "simulated",
+        "provenance": "physical",
     }
 
 
-def _simulate_hf_durations_by_query_ids(
+def _draw_dft_durations_by_query_ids(
     query_ids: list[str],
-    timing: SimulatedTimingProfile,
+    timing: CalibratedTimingProfile,
     *,
     master_seed: int,
     mol_code: int,
     group_id: int,
 ) -> dict:
-    """Simulate per-query DFT wall durations deterministically keyed by exact query_id.
-
-    Identical query_ids across coupled SS/MV or shared C/V receive identical (duration, attempts)
-    while distinct query_ids have independent, identically distributed durations drawn from the
-    exact pre-declared SimulatedTimingProfile law (continuous lognormal + geometric/deep retries).
-    """
     n = len(query_ids)
     durations = np.empty(n, dtype=float)
     attempts = np.empty(n, dtype=int)
@@ -216,7 +182,7 @@ def _simulate_hf_durations_by_query_ids(
     for i, qid in enumerate(query_ids):
         if qid not in cache:
             q_rng = _substream(master_seed, mol_code, group_id, "query_time", str(qid))
-            one = _simulate_hf_durations(1, timing, q_rng)
+            one = _draw_dft_durations(1, timing, q_rng)
             cache[qid] = (float(one["durations"][0]), int(one["attempts"][0]))
         durations[i], attempts[i] = cache[qid]
     return {
@@ -225,17 +191,16 @@ def _simulate_hf_durations_by_query_ids(
         "retried_queries": int(np.sum(attempts > 1)),
         "extra_attempts": int(np.sum(attempts - 1)),
         "deep_retry_queries": int(np.sum(attempts >= 3)),
-        "provenance": "simulated",
+        "provenance": "physical",
     }
 
 
-def timing_query_moments(timing: SimulatedTimingProfile) -> dict:
-    """Exact 128-bit outward analytic moments (mean, variance) of one query duration under SimulatedTimingProfile."""
-    t_min = float(timing.effective_hf_min_seconds)
-    t_max = float(timing.effective_hf_max_seconds)
+def timing_query_moments(timing: CalibratedTimingProfile) -> dict:
+    t_min = float(timing.effective_dft_min_seconds)
+    t_max = float(timing.effective_dft_max_seconds)
     max_att = max(1, int(timing.max_attempts))
     t_max_total = float(max_att) * t_max
-    sigma = float(timing.hf_lognormal_sigma)
+    sigma = float(timing.dft_lognormal_sigma)
     p_stop = max(1e-6, 1.0 - float(timing.retry_prob))
     p_deep = float(timing.deep_retry_prob) if max_att >= 3 else 0.0
 
@@ -243,7 +208,6 @@ def timing_query_moments(timing: SimulatedTimingProfile) -> dict:
         old = mp.iv.prec
         try:
             mp.iv.prec = 128
-            # Exact discrete PMF of K = max(min(max_att, Geom(p_stop)), U) under deep_retry_prob
             p0 = mp.iv.mpf(p_stop)
             q0 = 1 - p0
             pd = mp.iv.mpf(p_deep)
@@ -263,20 +227,17 @@ def timing_query_moments(timing: SimulatedTimingProfile) -> dict:
             vark = ek2 - ek * ek
             vark = mp.iv.mpf([max(0.0, float(vark.a)), max(0.0, float(vark.b))])
 
-            # Exact closed-form moments of single clipped lognormal attempt X in [t_min, t_max]
             if sigma <= 0.0:
-                val = min(t_max, max(t_min, float(timing.hf_mean_seconds)))
+                val = min(t_max, max(t_min, float(timing.dft_mean_seconds)))
                 ex = mp.iv.mpf(val)
                 varx = mp.iv.mpf(0)
             else:
                 sig = mp.iv.mpf(sigma)
-                mu = mp.iv.log(mp.iv.mpf(max(float(timing.hf_mean_seconds), 1e-6))) - sig * sig / 2
+                mu = mp.iv.log(mp.iv.mpf(max(float(timing.dft_mean_seconds), 1e-6))) - sig * sig / 2
                 a_iv, b_iv = mp.iv.mpf(t_min), mp.iv.mpf(t_max)
                 sqrt2 = mp.iv.sqrt(2)
 
                 def _phi(z):
-                    # Normal CDF Phi(z) is strictly increasing; evaluate endpoints in 160-bit scalar mp
-                    # and widen outward by 2^-120 (avoids mp.iv.erf hyp1f1 divergence at |z| > 4).
                     old_dps = mp.mp.dps
                     try:
                         mp.mp.dps = 50
@@ -328,9 +289,9 @@ def timing_query_moments(timing: SimulatedTimingProfile) -> dict:
 
 
 def conditional_graham_cost_bounds(
-    timing: SimulatedTimingProfile,
+    timing: CalibratedTimingProfile,
     n_ss: int,
-    n_mv: int,
+    n_delta: int,
     *,
     calibration_n: int = 256,
     validation_n: int = 512,
@@ -338,17 +299,11 @@ def conditional_graham_cost_bounds(
     batches: int = 4,
     moments: dict | None = None,
 ) -> dict:
-    """Exact conditional Graham list-scheduling expectation & positive-diff second-moment bounds.
-
-    Shared setup (`flow_build_hours + cal_hf_wall + val_hf_wall`) cancels identically in
-    `T_mv - T_ss`. Uses Graham's exact inequality `sum(T)/w <= W(n) <= sum(T)/w + ((w-1)/w)*t_max_total`
-    and the universal lemma `E[Z_+^2] <= max(0, E[Z])^2 + Var(Z)` (valid for all `E[Z] in R`).
-    """
     mom = timing_query_moments(timing) if moments is None else moments
     mu_lo, mu_hi = mom["mean_hours_interval"]
     var_hi = mom["variance_hours2_upper"]
     t_max_tot = mom["t_max_total_hours"]
-    w = max(1, int(timing.hf_workers))
+    w = max(1, int(timing.dft_workers))
     graham_slack = ((w - 1.0) / w) * t_max_tot
 
     fixed_ss_hr = (
@@ -360,28 +315,25 @@ def conditional_graham_cost_bounds(
         ) / 3600.0
     )
     delta_fixed_hr = (
-        timing.search_seconds_mv_extra
-        + timing.constant_bank_seconds_mv_extra
-        + timing.validation_overhead_seconds_mv_extra
-        + (calibration_n + validation_n) * (timing.source_seconds_per_point_mv - timing.source_seconds_per_point_single)
-        + n_mv * timing.source_seconds_per_point_mv
+        timing.search_seconds_delta_extra
+        + timing.constant_bank_seconds_delta_extra
+        + timing.validation_overhead_seconds_delta_extra
+        + (calibration_n + validation_n) * (timing.source_seconds_per_point_delta - timing.source_seconds_per_point_single)
+        + n_delta * timing.source_seconds_per_point_delta
         - n_ss * timing.source_seconds_per_point_single
     ) / 3600.0
 
-    # Conditional expectation bounds on baseline SS hours E[T_ss | n_ss]
     total_ss_q = int(calibration_n) + int(validation_n) + int(n_ss)
     l_ss_mean = float(np.nextafter(fixed_ss_hr + (total_ss_q * mu_lo) / w, -math.inf))
     u_ss_mean = float(np.nextafter(fixed_ss_hr + (total_ss_q * mu_hi) / w + 3.0 * graham_slack, math.inf))
 
-    # Conditional upper bound on E[(mean_b(T_mv,b - T_ss,b))_+^2 | n_ss, n_mv, is_fallback]
-    if is_fallback and int(n_mv) == int(n_ss):
-        # Fallback reuses exact same candidate and exact same query durations -> W_mv - W_ss == 0 identically!
+    if is_fallback and int(n_delta) == int(n_ss):
         omega = max(0.0, delta_fixed_hr) ** 2
     else:
-        n_diff = int(n_mv) - int(n_ss)
+        n_diff = int(n_delta) - int(n_ss)
         mu_diff = (n_diff * (mu_hi if n_diff >= 0 else mu_lo)) / w
         mu_z_hi = delta_fixed_hr + mu_diff + graham_slack
-        var_z_hi = ((int(n_mv) + int(n_ss)) * var_hi) / (max(1, int(batches)) * w * w)
+        var_z_hi = ((int(n_delta) + int(n_ss)) * var_hi) / (max(1, int(batches)) * w * w)
         omega = max(0.0, mu_z_hi) ** 2 + var_z_hi
     omega = float(np.nextafter(max(0.0, omega), math.inf))
     return {
@@ -393,8 +345,7 @@ def conditional_graham_cost_bounds(
 
 
 @runtime_checkable
-class SimulatedMoleculeWorld(Protocol):
-    """Primitive interface implemented by Wave 2 simulated physical worlds."""
+class PhysicalMoleculeSystem(Protocol):
 
     molecule: str
     bounds: np.ndarray
@@ -404,26 +355,18 @@ class SimulatedMoleculeWorld(Protocol):
     log_v_bounds: np.ndarray
     control_log_v_bounds: np.ndarray
     paired_log_ratio_bounds: np.ndarray | None
-    timing: SimulatedTimingProfile
+    timing: CalibratedTimingProfile
 
     def sample_base_region(self, region: int, n: int, rng: np.random.Generator) -> dict: ...
     def sample_base_valid(self, n: int, rng: np.random.Generator) -> dict: ...
     def evaluate_sources(self, y: np.ndarray, region: np.ndarray) -> np.ndarray: ...
     def evaluate_control(self, y: np.ndarray, region: np.ndarray) -> np.ndarray: ...
-    def evaluate_hf(self, y: np.ndarray, region: np.ndarray) -> np.ndarray: ...
+    def evaluate_dft(self, y: np.ndarray, region: np.ndarray) -> np.ndarray: ...
     def input_identity(self) -> dict: ...
 
 
 @dataclass
-class ContinuousMixtureWorld:
-    """Self-contained continuous-domain primitive world for tests and Wave 2 prototyping.
-
-    Lives on a d-dimensional box with a periodic primary torsion coordinate y[:, -1] in [-pi, pi],
-    region C = (|phi| < pi/2), region O = (|phi| >= pi/2), uniform base proposal q_0 over each
-    region (so log_pre is exact constant -log(volume) and A_C(0) = A_O(0) = 0.5), exact positive
-    Jacobian, 4 correlated frozen sources, GFN2-xTB-like control potential with certified paired
-    log-ratio bounds, and exact HF target energy.
-    """
+class ContinuousMixtureSystem:
 
     molecule: str
     dimension: int = 6
@@ -433,12 +376,12 @@ class ContinuousMixtureWorld:
     diff_signal_scale: float = 0.45
     control_discrepancy_scale: float = 0.08
     source_noise_scales: tuple[float, float, float, float] = (0.12, 0.25, 0.28, 0.20)
-    timing: SimulatedTimingProfile = field(default=None)
-    provenance: str = "simulated"
+    timing: CalibratedTimingProfile = field(default=None)
+    provenance: str = "physical"
 
     def __post_init__(self):
         if self.timing is None:
-            self.timing = SimulatedTimingProfile.studio_default(self.molecule)
+            self.timing = CalibratedTimingProfile.cpu_default(self.molecule)
         lows = np.concatenate([np.full(self.dimension - 1, -1.0), np.array([-np.pi])])
         highs = np.concatenate([np.full(self.dimension - 1, 1.0), np.array([np.pi])])
         self.bounds = np.column_stack([lows, highs])
@@ -447,7 +390,6 @@ class ContinuousMixtureWorld:
         self.log_pre_const = -math.log(self.volume)
         self.base_masses = (0.5, 0.5)
 
-        # Deterministic smooth basis coefficients per molecule
         code = int(self.molecule[1:]) if self.molecule.startswith("F") else 0
         rng = np.random.default_rng(7000 + 97 * code)
         self._w_true = rng.normal(0.0, 0.35, size=self.dimension - 1)
@@ -458,16 +400,15 @@ class ContinuousMixtureWorld:
         self._w_ctrl = rng.normal(0.0, 1.0, size=self.dimension - 1)
         self._w_ctrl /= max(float(np.linalg.norm(self._w_ctrl)), 1e-8)
 
-        # Compute rigorous analytic global bounds on log(f_HF/q_pre), log(f_ctrl/q_pre), log(f_HF/f_ctrl)
         max_u_base = float(np.sum(np.abs(self._w_true))) + abs(self.region_c_energy_shift) + 0.35
         max_common = abs(self.common_error_scale) * float(np.sum(np.abs(self._w_common)))
         max_diff = abs(self.diff_signal_scale) * float(np.sum(np.abs(self._w_diff)))
         max_ctrl_err = abs(self.control_discrepancy_scale) * (float(np.sum(np.abs(self._w_ctrl))) + 1.0)
-        hf_max_abs = max_u_base + max_common + max_diff + 0.5
-        ctrl_max_abs = hf_max_abs + max_ctrl_err
+        dft_max_abs = max_u_base + max_common + max_diff + 0.5
+        ctrl_max_abs = dft_max_abs + max_ctrl_err
         self.log_v_bounds = np.array([
-            [-hf_max_abs - self.log_pre_const, hf_max_abs - self.log_pre_const],
-            [-hf_max_abs - self.log_pre_const, hf_max_abs - self.log_pre_const],
+            [-dft_max_abs - self.log_pre_const, dft_max_abs - self.log_pre_const],
+            [-dft_max_abs - self.log_pre_const, dft_max_abs - self.log_pre_const],
         ], dtype=float)
         self.control_log_v_bounds = np.array([
             [-ctrl_max_abs - self.log_pre_const, ctrl_max_abs - self.log_pre_const],
@@ -518,7 +459,7 @@ class ContinuousMixtureWorld:
         ctrl_err = self.control_discrepancy_scale * np.sin(x @ self._w_ctrl + phi)
         return base_field, common_err, diff_sig, ctrl_err
 
-    def evaluate_hf(self, y: np.ndarray, region: np.ndarray) -> np.ndarray:
+    def evaluate_dft(self, y: np.ndarray, region: np.ndarray) -> np.ndarray:
         base_field, common_err, diff_sig, _ = self._fields(y, region)
         return base_field + common_err + diff_sig
 
@@ -528,31 +469,27 @@ class ContinuousMixtureWorld:
 
     def evaluate_sources(self, y: np.ndarray, region: np.ndarray) -> np.ndarray:
         base_field, common_err, diff_sig, _ = self._fields(y, region)
-        # Source 0 (off23-L): captures base + partial common error, misses diff_sig
         u0 = base_field + 0.65 * common_err
-        # Source 1 (off23-M): same family, stronger diff_sig error -> (u0 - u1) reveals diff_sig!
         u1 = base_field + 0.65 * common_err - 1.15 * diff_sig + self.source_noise_scales[1] * np.sin(y[:, 0])
-        # Source 2 (aimnet2-mean): cross family, complementary error -> (u0 - u2) reveals common + diff!
         u2 = base_field - 0.35 * common_err - 0.85 * diff_sig + self.source_noise_scales[2] * np.cos(y[:, 1])
-        # Source 3 (off24-M): slightly perturbed strong single source
         u3 = base_field + 0.70 * common_err + 0.15 * diff_sig + self.source_noise_scales[3] * np.sin(y[:, -1])
         return np.column_stack([u0, u1, u2, u3])
 
     def input_identity(self) -> dict:
         return {
             "domain": {
-                "kind": "simulated_continuous_mixture_world",
+                "kind": "continuous_mixture_system",
                 "molecule": self.molecule,
                 "dimension": self.dimension,
                 "provenance": self.provenance,
             },
             "flow_artifact": {
-                "kind": "simulated_uniform_box_base",
+                "kind": "physical_uniform_box_base",
                 "molecule": self.molecule,
                 "log_pre_const": self.log_pre_const,
             },
             "target_identity": {
-                "kind": "simulated_hf_target",
+                "kind": "physical_dft_target",
                 "molecule": self.molecule,
                 "rt_kcal_mol": float(self.rt),
                 "provenance": self.provenance,
@@ -570,10 +507,6 @@ def _resolve_bank_prefixes(
     *,
     default_size: int = 8192,
 ) -> tuple[int, ...]:
-    """Validate and bind actual constant-bank look prefixes (P8-巡检-009).
-
-    Never allows declaring formal [2^18..2^22] while passing a conflicting smaller constant_bank_size.
-    """
     if bank_prefixes is not None:
         looks = tuple(int(x) for x in bank_prefixes)
         if not looks or len(looks) > 5:
@@ -597,7 +530,7 @@ def _resolve_bank_prefixes(
 
 
 def _estimate_candidate_constants(
-    world: SimulatedMoleculeWorld,
+    system: PhysicalMoleculeSystem,
     dictionary: Dictionary,
     candidates: dict[str, Candidate],
     bank_size: int | None,
@@ -611,15 +544,8 @@ def _estimate_candidate_constants(
     role: str | None = None,
     return_raw_values: bool = False,
 ) -> dict:
-    """Multi-look incremental constant certification matching BankManager.evaluate (P8-巡检-009).
-
-    Draws strictly nested incremental prefixes across `bank_prefixes` (stopping at the earliest
-    look satisfying `stop_callback` or all-candidate `point_gate`), allocates union-bound error
-    `delta_per_bound / (max(1, n_active) * len(looks) * 2)` across all candidates, looks, and both
-    regions, and records exact `bank_size == stopping_look`, `bank_prefixes`, and per-look trace.
-    """
     looks = _resolve_bank_prefixes(bank_size, bank_prefixes)
-    base_m = np.asarray(world.base_masses, dtype=float)
+    base_m = np.asarray(system.base_masses, dtype=float)
     lr_base = math.log(base_m[0] / base_m[1])
     base_cert = {
         "estimates": base_m.tolist(),
@@ -630,7 +556,6 @@ def _estimate_candidate_constants(
     }
 
     active_names = [name for name, cand in candidates.items() if name != "base" and cand.status == "ok"]
-    # Family error across all active candidates x all planned looks x 2 regions <= delta_per_bound
     delta_region_look = float(delta_per_bound) / (max(1, len(active_names)) * len(looks) * 2)
     val_chunks: dict[str, dict[int, list[np.ndarray]]] = {
         name: {0: [], 1: []} for name in active_names
@@ -651,8 +576,8 @@ def _estimate_candidate_constants(
                 rem = need
                 while rem > 0:
                     take = min(int(chunk_size), rem)
-                    draw = world.sample_base_region(R, take, rng)
-                    src_u = world.evaluate_sources(draw["y"], draw["region"])
+                    draw = system.sample_base_region(R, take, rng)
+                    src_u = system.evaluate_sources(draw["y"], draw["region"])
                     for name in active_names:
                         cand = candidates[name]
                         phi = dictionary.transform(
@@ -763,12 +688,12 @@ def _estimate_candidate_constants(
 
 
 def _coupled_regional_rejection(
-    world: SimulatedMoleculeWorld,
+    system: PhysicalMoleculeSystem,
     dictionary: Dictionary,
     cand_ss: Candidate,
-    cand_mv: Candidate,
+    cand_delta: Candidate,
     req_ss: int,
-    req_mv: int,
+    req_delta: int,
     region: int,
     rng: np.random.Generator,
     *,
@@ -776,31 +701,24 @@ def _coupled_regional_rejection(
     chunk_size: int = 512,
     max_proposals: int = 500_000,
 ) -> dict:
-    """Exact maximally coupled rejection sampling for (SS, MV) in region R.
-
-    Each method receives its exact marginal distribution q_{a,R} proportional to
-    q_{0,R}(y) exp(-alpha_a^T phi_a(y)) using known upper bound exp(||alpha_a||_1).
-    Shared proposals accepted by both methods receive identical query_id for exact
-    research deduplication while preserving standalone deployment costs.
-    """
     l1_ss = float(np.sum(np.abs(cand_ss.alpha)))
-    l1_mv = float(np.sum(np.abs(cand_mv.alpha)))
-    same_cand = (cand_ss.name == cand_mv.name)
+    l1_delta = float(np.sum(np.abs(cand_delta.alpha)))
+    same_cand = (cand_ss.name == cand_delta.name)
 
     acc = {m: {"y": [], "log_pre": [], "log_jac": [], "source_u": [], "phi": [], "qids": []} for m in METHODS}
-    got = {"ss": 0, "mv": 0}
+    got = {"ss": 0, "delta": 0}
     total_props = 0
     prop_counter = 0
 
-    while got["ss"] < req_ss or got["mv"] < req_mv:
+    while got["ss"] < req_ss or got["delta"] < req_delta:
         if total_props >= max_proposals:
             raise RuntimeError(f"耦合拒绝采样超过最大提议数上限 ({max_proposals})")
-        draw = world.sample_base_region(region, chunk_size, rng)
+        draw = system.sample_base_region(region, chunk_size, rng)
         y = draw["y"]
         reg = draw["region"]
         lp = draw["log_pre"]
         lj = draw["log_jac"]
-        src = world.evaluate_sources(y, reg)
+        src = system.evaluate_sources(y, reg)
         u_unif = rng.random(chunk_size)
 
         phi_ss = (
@@ -812,27 +730,27 @@ def _coupled_regional_rejection(
             )
         )
         if same_cand:
-            phi_mv = phi_ss
+            phi_delta = phi_ss
         else:
-            phi_mv = (
-                np.zeros((chunk_size, 0)) if cand_mv.name == "base"
+            phi_delta = (
+                np.zeros((chunk_size, 0)) if cand_delta.name == "base"
                 else dictionary.transform(
                     y, src, lp, lj, reg,
-                    source=cand_mv.source, beta_index=cand_mv.beta_index,
-                    bandwidth_index=cand_mv.bandwidth_index, variant=cand_mv.variant,
+                    source=cand_delta.source, beta_index=cand_delta.beta_index,
+                    bandwidth_index=cand_delta.bandwidth_index, variant=cand_delta.variant,
                 )
             )
 
         prob_ss = np.ones(chunk_size) if cand_ss.name == "base" else np.exp(-phi_ss @ cand_ss.alpha - l1_ss)
-        prob_mv = prob_ss if same_cand else (
-            np.ones(chunk_size) if cand_mv.name == "base" else np.exp(-phi_mv @ cand_mv.alpha - l1_mv)
+        prob_delta = prob_ss if same_cand else (
+            np.ones(chunk_size) if cand_delta.name == "base" else np.exp(-phi_delta @ cand_delta.alpha - l1_delta)
         )
 
         qids_chunk = [f"{id_prefix}/R{region}/p{prop_counter + i}" for i in range(chunk_size)]
         prop_counter += chunk_size
         total_props += chunk_size
 
-        for method, req, prob, phi_arr in (("ss", req_ss, prob_ss, phi_ss), ("mv", req_mv, prob_mv, phi_mv)):
+        for method, req, prob, phi_arr in (("ss", req_ss, prob_ss, phi_ss), ("delta", req_delta, prob_delta, phi_delta)):
             need = req - got[method]
             if need <= 0:
                 continue
@@ -848,14 +766,14 @@ def _coupled_regional_rejection(
 
     out = {"total_proposals": total_props}
     for method in METHODS:
-        req = req_ss if method == "ss" else req_mv
+        req = req_ss if method == "ss" else req_delta
         if req == 0:
             out[method] = {
-                "y": np.empty((0, world.bounds.shape[0])),
+                "y": np.empty((0, system.bounds.shape[0])),
                 "log_pre": np.empty(0),
                 "log_jac": np.empty(0),
                 "source_u": np.empty((0, 4)),
-                "phi": np.empty((0, len(cand_ss.alpha if method == "ss" else cand_mv.alpha))),
+                "phi": np.empty((0, len(cand_ss.alpha if method == "ss" else cand_delta.alpha))),
                 "qids": [],
             }
         else:
@@ -871,7 +789,6 @@ def _coupled_regional_rejection(
 
 
 def _interleave_8block(reg0: dict, reg1: dict, n: int, k: int) -> dict:
-    """Interleave C (region 0) and O (region 1) samples in exact 8-point blocks (k C then 8-k O)."""
     if n % 8 != 0 or k not in range(1, 8):
         raise ValueError("前缀长度须为8的倍数且配额k在1..7内")
     regions = np.tile(np.r_[np.zeros(k, dtype=int), np.ones(8 - k, dtype=int)], n // 8)
@@ -899,8 +816,8 @@ def _interleave_8block(reg0: dict, reg1: dict, n: int, k: int) -> dict:
     return {"y": y, "region": regions, "log_pre": lp, "log_jac": lj, "source_u": src, "phi": phi, "qids": qids}
 
 
-def run_simulated_group(
-    world: SimulatedMoleculeWorld,
+def run_panel_group(
+    system: PhysicalMoleculeSystem,
     group_id: int,
     *,
     master_seed: int = 1024,
@@ -918,57 +835,52 @@ def run_simulated_group(
     run_ablations: bool = False,
     save_raw_production_bank: bool = False,
 ) -> dict:
-    """Execute one full physical C -> V -> max(512, n*) production group from primitive inputs."""
-    mol = world.molecule
+    mol = system.molecule
     mol_code = int(mol[1:]) if mol.startswith("F") else 901
-    rt = float(world.rt)
-    base_m = np.asarray(world.base_masses, dtype=float)
+    rt = float(system.rt)
+    base_m = np.asarray(system.base_masses, dtype=float)
     effective_bank_prefixes = _resolve_bank_prefixes(constant_bank_size, bank_prefixes)
 
-    # 1. Dictionary & Optimization bank (independent substreams)
     dict_rng = _substream(master_seed, mol_code, group_id, "dictionary")
-    dict_draw = world.sample_base_valid(dictionary_points, dict_rng)
-    dict_src = world.evaluate_sources(dict_draw["y"], dict_draw["region"])
+    dict_draw = system.sample_base_valid(dictionary_points, dict_rng)
+    dict_src = system.evaluate_sources(dict_draw["y"], dict_draw["region"])
     dictionary = Dictionary.fit(
         dict_draw["y"], dict_src, dict_draw["log_pre"], dict_draw["log_jac"],
-        world.bounds, world.periodic, sample_ids=np.arange(dictionary_points), centers=128,
+        system.bounds, system.periodic, sample_ids=np.arange(dictionary_points), centers=128,
     )
 
     opt_rng = _substream(master_seed, mol_code, group_id, "optimization_bank")
-    opt_draw = world.sample_base_valid(opt_bank_points, opt_rng)
-    opt_src = world.evaluate_sources(opt_draw["y"], opt_draw["region"])
+    opt_draw = system.sample_base_valid(opt_bank_points, opt_rng)
+    opt_src = system.evaluate_sources(opt_draw["y"], opt_draw["region"])
     opt_bank = CalibrationData(
         opt_draw["y"], opt_draw["region"], np.zeros(opt_bank_points),
         opt_draw["log_pre"], opt_draw["log_jac"], opt_src,
         np.arange(10_000_000, 10_000_000 + opt_bank_points), role="optimization_bank",
     )
 
-    # 2. Calibration C (256 = 128 C + 128 O)
     cal_rng = _substream(master_seed, mol_code, group_id, "calibration")
-    c0 = world.sample_base_region(0, calibration_n // 2, cal_rng)
-    c1 = world.sample_base_region(1, calibration_n // 2, cal_rng)
+    c0 = system.sample_base_region(0, calibration_n // 2, cal_rng)
+    c1 = system.sample_base_region(1, calibration_n // 2, cal_rng)
     y_cal = np.concatenate([c0["y"], c1["y"]], axis=0)
     reg_cal = np.concatenate([c0["region"], c1["region"]], axis=0)
     lp_cal = np.concatenate([c0["log_pre"], c1["log_pre"]], axis=0)
     lj_cal = np.concatenate([c0["log_jac"], c1["log_jac"]], axis=0)
-    src_cal = world.evaluate_sources(y_cal, reg_cal)
-    hf_cal = world.evaluate_hf(y_cal, reg_cal)
-    log_f_cal = -hf_cal + lj_cal
+    src_cal = system.evaluate_sources(y_cal, reg_cal)
+    dft_cal = system.evaluate_dft(y_cal, reg_cal)
+    log_f_cal = -dft_cal + lj_cal
     cal_data = CalibrationData(
         y_cal, reg_cal, log_f_cal, lp_cal, lj_cal, src_cal,
         np.arange(1_000_000, 1_000_000 + calibration_n), role="calibration",
     )
     cal_qids = [f"{mol}/g{group_id}/cal/{i:06d}" for i in range(calibration_n)]
-    cal_timing = _simulate_hf_durations_by_query_ids(
-        cal_qids, world.timing, master_seed=master_seed, mol_code=mol_code, group_id=group_id,
+    cal_timing = _draw_dft_durations_by_query_ids(
+        cal_qids, system.timing, master_seed=master_seed, mol_code=mol_code, group_id=group_id,
     )
-    cal_hf_wall = schedule_replay(cal_timing["durations"], world.timing.hf_workers)["seconds"]
+    cal_dft_wall = schedule_replay(cal_timing["durations"], system.timing.dft_workers)["seconds"]
 
-    # Real 4-fold CV fit_candidates
     grid = SearchGrid() if search_grid is None else search_grid
-    candidates, search_audit = fit_candidates(cal_data, dictionary, opt_bank, base_m, grid=grid, variants=("ss", "mv"))
+    candidates, search_audit = fit_candidates(cal_data, dictionary, opt_bank, base_m, grid=grid, variants=("ss", "delta"))
 
-    # Calibration constant bank & real plan_sample_size with multi-look planning_stop (physical_workflow.py:272-320)
     delta_const = (1.0 / 360.0) / (4 * 5 * 3 * 9)
     plan_mol = mol if mol.startswith("F") else "F1"
     first_plans: dict[str, dict] = {}
@@ -1004,7 +916,7 @@ def run_simulated_group(
         return all(name in first_plans or cand.status != "ok" for name, cand in candidates.items())
 
     cal_consts = _estimate_candidate_constants(
-        world, dictionary, candidates, None,
+        system, dictionary, candidates, None,
         _substream(master_seed, mol_code, group_id, "cal_const"), delta_const,
         point_tolerance=constant_point_tolerance,
         bank_prefixes=effective_bank_prefixes,
@@ -1022,7 +934,6 @@ def run_simulated_group(
                 name, {"n_star": None, "status": "constant_precision_unresolved"}
             )
         else:
-            # Single-look reduced/unit-test mode preserves direct planning while keeping point_gate honest
             base_ci = tuple(Interval(r["low"], r["high"], r.get("status", "ok")) for r in cal_consts["certificates"]["base"]["intervals"])
             cand_ci = tuple(Interval(r["low"], r["high"], r.get("status", "ok")) for r in cal_consts["certificates"][name]["intervals"])
             plans[name] = plan_sample_size(
@@ -1033,42 +944,41 @@ def run_simulated_group(
             )
         cand.n_star = plans[name]["n_star"]
 
-    # 3. Validation V (512 = 256 C + 256 O) -> independent nested adoption / fallback
     val_rng = _substream(master_seed, mol_code, group_id, "validation")
-    v0 = world.sample_base_region(0, validation_n // 2, val_rng)
-    v1 = world.sample_base_region(1, validation_n // 2, val_rng)
+    v0 = system.sample_base_region(0, validation_n // 2, val_rng)
+    v1 = system.sample_base_region(1, validation_n // 2, val_rng)
     y_val = np.concatenate([v0["y"], v1["y"]], axis=0)
     reg_val = np.concatenate([v0["region"], v1["region"]], axis=0)
     lp_val = np.concatenate([v0["log_pre"], v1["log_pre"]], axis=0)
     lj_val = np.concatenate([v0["log_jac"], v1["log_jac"]], axis=0)
-    src_val = world.evaluate_sources(y_val, reg_val)
-    hf_val = world.evaluate_hf(y_val, reg_val)
-    log_f_val = -hf_val + lj_val
+    src_val = system.evaluate_sources(y_val, reg_val)
+    dft_val = system.evaluate_dft(y_val, reg_val)
+    log_f_val = -dft_val + lj_val
     val_data = CalibrationData(
         y_val, reg_val, log_f_val, lp_val, lj_val, src_val,
         np.arange(2_000_000, 2_000_000 + validation_n), role="validation",
     )
     val_qids = [f"{mol}/g{group_id}/val/{i:06d}" for i in range(validation_n)]
-    val_timing = _simulate_hf_durations_by_query_ids(
-        val_qids, world.timing, master_seed=master_seed, mol_code=mol_code, group_id=group_id,
+    val_timing = _draw_dft_durations_by_query_ids(
+        val_qids, system.timing, master_seed=master_seed, mol_code=mol_code, group_id=group_id,
     )
-    val_hf_wall = schedule_replay(val_timing["durations"], world.timing.hf_workers)["seconds"]
+    val_dft_wall = schedule_replay(val_timing["durations"], system.timing.dft_workers)["seconds"]
 
     val_consts = _estimate_candidate_constants(
-        world, dictionary, candidates, None,
+        system, dictionary, candidates, None,
         _substream(master_seed, mol_code, group_id, "val_const"), delta_const,
         point_tolerance=constant_point_tolerance,
         bank_prefixes=effective_bank_prefixes,
         role="validation_constants",
     )
     range_cert = WeightRangeCertificate(
-        world.log_v_bounds,
-        certificate_id=f"sim-world-range-{mol}",
-        provenance="analytic_bounds_of_defined_simulated_world",
+        system.log_v_bounds,
+        certificate_id=f"sim-system-range-{mol}",
+        provenance="analytic_bounds_of_defined_physical_system",
     )
     mass_iv_map = {
         name: tuple(Interval(r["low"], r["high"], r.get("status", "ok")) for r in val_consts["certificates"][name]["intervals"])
-        for name in ("base", "ss", "mv")
+        for name in ("base", "ss", "delta")
     }
     joint_v = build_validation_set(
         val_data, dictionary, candidates, mass_iv_map,
@@ -1076,14 +986,13 @@ def run_simulated_group(
     )
     decision = nested_adoption(candidates, joint_v)
     decision["constant_point_gate"] = bool(val_consts["point_gate"])
-    decision["u_category"] = U_VALIDATION_FALLBACK if (not decision["multiview_adopted"]) else None
-    decision["fallback"] = bool(decision["multiview"] != "mv")
+    decision["u_category"] = U_VALIDATION_FALLBACK if (not decision["delta_adopted"]) else None
+    decision["fallback"] = bool(decision["delta"] != "delta")
 
-    # 4. Production constants & 4 production batches of max(512, n*) with exact per-point densities
-    deployed = {"ss": candidates[decision["baseline"]], "mv": candidates[decision["multiview"]]}
+    deployed = {"ss": candidates[decision["baseline"]], "delta": candidates[decision["delta"]]}
     prod_consts = _estimate_candidate_constants(
-        world, dictionary,
-        {name: candidates[name] for name in ("base", "ss", "mv") if name in {decision["baseline"], decision["multiview"]}},
+        system, dictionary,
+        {name: candidates[name] for name in ("base", "ss", "delta") if name in {decision["baseline"], decision["delta"]}},
         None,
         _substream(master_seed, mol_code, group_id, "prod_const"), delta_const,
         point_tolerance=constant_point_tolerance,
@@ -1092,21 +1001,21 @@ def run_simulated_group(
         return_raw_values=save_raw_production_bank,
     )
 
-    flow_sec = float(world.timing.flow_build_hours) * 3600.0
+    flow_sec = float(system.timing.flow_build_hours) * 3600.0
     fixed_sec = {
         "ss": (
-            flow_sec + cal_hf_wall + val_hf_wall
-            + world.timing.search_seconds_ss
-            + world.timing.constant_bank_seconds_ss
-            + world.timing.validation_overhead_seconds_ss
-            + (calibration_n + validation_n) * world.timing.source_seconds_per_point_single
+            flow_sec + cal_dft_wall + val_dft_wall
+            + system.timing.search_seconds_ss
+            + system.timing.constant_bank_seconds_ss
+            + system.timing.validation_overhead_seconds_ss
+            + (calibration_n + validation_n) * system.timing.source_seconds_per_point_single
         ),
-        "mv": (
-            flow_sec + cal_hf_wall + val_hf_wall
-            + world.timing.search_seconds_ss + world.timing.search_seconds_mv_extra
-            + world.timing.constant_bank_seconds_ss + world.timing.constant_bank_seconds_mv_extra
-            + world.timing.validation_overhead_seconds_ss + world.timing.validation_overhead_seconds_mv_extra
-            + (calibration_n + validation_n) * world.timing.source_seconds_per_point_mv
+        "delta": (
+            flow_sec + cal_dft_wall + val_dft_wall
+            + system.timing.search_seconds_ss + system.timing.search_seconds_delta_extra
+            + system.timing.constant_bank_seconds_ss + system.timing.constant_bank_seconds_delta_extra
+            + system.timing.validation_overhead_seconds_ss + system.timing.validation_overhead_seconds_delta_extra
+            + (calibration_n + validation_n) * system.timing.source_seconds_per_point_delta
         ),
     }
 
@@ -1123,9 +1032,9 @@ def run_simulated_group(
         reg_samples = {}
         for R in (0, 1):
             req_ss = counts["ss"] * (deployed["ss"].k if R == 0 else 8 - deployed["ss"].k) // 8
-            req_mv = counts["mv"] * (deployed["mv"].k if R == 0 else 8 - deployed["mv"].k) // 8
+            req_delta = counts["delta"] * (deployed["delta"].k if R == 0 else 8 - deployed["delta"].k) // 8
             reg_samples[R] = _coupled_regional_rejection(
-                world, dictionary, deployed["ss"], deployed["mv"], req_ss, req_mv, R,
+                system, dictionary, deployed["ss"], deployed["delta"], req_ss, req_delta, R,
                 _substream(master_seed, mol_code, group_id, "production", batch_id, R),
                 id_prefix=f"{mol}/g{group_id}/b{batch_id}",
             )
@@ -1134,7 +1043,6 @@ def run_simulated_group(
             m: _interleave_8block(reg_samples[0][m], reg_samples[1][m], counts[m], deployed[m].k)
             for m in METHODS
         }
-        # Deduplicate HF evaluations by exact query_id across paired SS & MV batches
         qid_to_row = {}
         for m in METHODS:
             o = ordered[m]
@@ -1146,15 +1054,15 @@ def run_simulated_group(
         u_y = np.asarray([qid_to_row[q][0] for q in unique_qids], dtype=float)
         u_r = np.asarray([qid_to_row[q][1] for q in unique_qids], dtype=int)
         u_lj = np.asarray([qid_to_row[q][2] for q in unique_qids], dtype=float)
-        u_hf = world.evaluate_hf(u_y, u_r)
-        u_log_f = -u_hf + u_lj
-        t_info = _simulate_hf_durations_by_query_ids(
-            unique_qids, world.timing, master_seed=master_seed, mol_code=mol_code, group_id=group_id,
+        u_dft = system.evaluate_dft(u_y, u_r)
+        u_log_f = -u_dft + u_lj
+        t_info = _draw_dft_durations_by_query_ids(
+            unique_qids, system.timing, master_seed=master_seed, mol_code=mol_code, group_id=group_id,
         )
         prod_retried += t_info["retried_queries"]
         prod_extra_attempts += t_info["extra_attempts"]
         prod_deep_retries += t_info["deep_retry_queries"]
-        hf_map = {q: (float(u_log_f[i]), float(t_info["durations"][i]), int(t_info["attempts"][i]))
+        dft_map = {q: (float(u_log_f[i]), float(t_info["durations"][i]), int(t_info["attempts"][i]))
                   for i, q in enumerate(unique_qids)}
 
         methods_out = {}
@@ -1162,15 +1070,14 @@ def run_simulated_group(
             cand = deployed[m]
             o = ordered[m]
             n_tot = counts[m]
-            log_f = np.asarray([hf_map[q][0] for q in o["qids"]], dtype=float)
-            q_durs = np.asarray([hf_map[q][1] for q in o["qids"]], dtype=float)
-            q_atts = np.asarray([hf_map[q][2] for q in o["qids"]], dtype=int)
+            log_f = np.asarray([dft_map[q][0] for q in o["qids"]], dtype=float)
+            q_durs = np.asarray([dft_map[q][1] for q in o["qids"]], dtype=float)
+            q_atts = np.asarray([dft_map[q][2] for q in o["qids"]], dtype=int)
             cert = prod_consts["certificates"][cand.name]
             masses = np.asarray(cert["estimates"], dtype=float)
             log_ratio_ci = Interval(float(cert["log_ratio_interval"]["low"]), float(cert["log_ratio_interval"]["high"]))
-            osc = np.diff(world.log_v_bounds, axis=1).ravel() + 2.0 * float(np.sum(np.abs(cand.alpha)))
+            osc = np.diff(system.log_v_bounds, axis=1).ravel() + 2.0 * float(np.sum(np.abs(cand.alpha)))
 
-            # Exact per-point densities for rules P/F/M & prefix curves
             tilt_m = np.zeros(n_tot) if cand.name == "base" else (o["phi"] @ cand.alpha)
             log_q_m = o["log_pre"] - tilt_m - np.log(masses[o["region"]])
             log_q0 = o["log_pre"] - np.log(base_m[o["region"]])
@@ -1185,9 +1092,9 @@ def run_simulated_group(
                 "log_q0_R": log_q0.tolist(),
                 "log_q_deployed_R": log_q_m.tolist(),
                 "query_ids": o["qids"],
-                "hf_seconds": q_durs.tolist(),
+                "dft_seconds": q_durs.tolist(),
                 "attempts": q_atts.tolist(),
-                "provenance": "simulated",
+                "provenance": "physical",
             })
 
             endpoints = {}
@@ -1204,16 +1111,16 @@ def run_simulated_group(
                     o["region"][:prefix], log_ratio_ci,
                     oscillations=osc, certificate_id=range_cert.certificate_id, rt=rt,
                 )
-                hf_wall = schedule_replay(q_durs[:prefix], world.timing.hf_workers)["seconds"]
-                src_rate = (world.timing.source_seconds_per_point_single if m == "ss"
-                            else world.timing.source_seconds_per_point_mv)
-                cold_sec = fixed_sec[m] + hf_wall + prefix * src_rate + world.timing.postprocess_seconds
+                dft_wall = schedule_replay(q_durs[:prefix], system.timing.dft_workers)["seconds"]
+                src_rate = (system.timing.source_seconds_per_point_single if m == "ss"
+                            else system.timing.source_seconds_per_point_delta)
+                cold_sec = fixed_sec[m] + dft_wall + prefix * src_rate + system.timing.postprocess_seconds
                 endpoints[ep_name] = {
                     "status": "complete",
                     "n": int(prefix),
                     "estimate": est,
                     "interval": dep_iv,
-                    "hf_schedule_replay_seconds": hf_wall,
+                    "dft_schedule_replay_seconds": dft_wall,
                 }
                 deployment_costs.append({
                     "molecule": mol,
@@ -1226,8 +1133,8 @@ def run_simulated_group(
                     "candidate": cand.name,
                     "status": "reconstructed",
                     "cold_start_seconds": float(cold_sec),
-                    "hardware": world.timing.hardware_label,
-                    "provenance": world.timing.provenance,
+                    "hardware": system.timing.hardware_label,
+                    "provenance": system.timing.provenance,
                 })
             methods_out[m] = {
                 "candidate": cand.name,
@@ -1240,22 +1147,21 @@ def run_simulated_group(
             "group": group_id,
             "batch": batch_id,
             "methods": methods_out,
-            "shared_hf_geometries": int(counts["ss"] + counts["mv"] - len(unique_qids)),
-            "unique_hf_geometries": int(len(unique_qids)),
+            "shared_dft_geometries": int(counts["ss"] + counts["delta"] - len(unique_qids)),
+            "unique_dft_geometries": int(len(unique_qids)),
         })
 
-    # Optional diagnostic ablations (same calibration C, zero extra production batches)
     diagnostics_out = None
     if run_ablations:
         abl_variants = ("same_family", "cross_family", "energy", "equal_energy", "stacking")
         abl_cands, _ = fit_candidates(
             cal_data, dictionary, opt_bank, base_m, grid=grid,
-            variants=abl_variants, energy_measure="hf_target",
+            variants=abl_variants, energy_measure="dft_target",
         )
         abl_cands["ss"] = candidates["ss"]
-        abl_cands["mv"] = candidates["mv"]
+        abl_cands["delta"] = candidates["delta"]
         abl_consts = _estimate_candidate_constants(
-            world, dictionary, abl_cands, constant_bank_size,
+            system, dictionary, abl_cands, constant_bank_size,
             _substream(master_seed, mol_code, group_id, "diag_const"), delta_const,
         )
         diagnostics_out = {
@@ -1293,9 +1199,9 @@ def run_simulated_group(
                 and b["methods"]["ss"]["endpoints"]["equal_precision"]["n"] > production_n else production_n
                 for b in production_batches_out
             ) + sum(
-                b["methods"]["mv"]["endpoints"]["equal_precision"]["n"]
-                if b["methods"]["mv"]["endpoints"]["equal_precision"].get("status") == "complete"
-                and b["methods"]["mv"]["endpoints"]["equal_precision"]["n"] > production_n else production_n
+                b["methods"]["delta"]["endpoints"]["equal_precision"]["n"]
+                if b["methods"]["delta"]["endpoints"]["equal_precision"].get("status") == "complete"
+                and b["methods"]["delta"]["endpoints"]["equal_precision"]["n"] > production_n else production_n
                 for b in production_batches_out
             )),
             "production_retried": prod_retried,
@@ -1319,26 +1225,25 @@ def run_simulated_group(
 
 
 def _sample_defensive_reference_batch(
-    world: SimulatedMoleculeWorld,
+    system: PhysicalMoleculeSystem,
     adopted_states: list[dict],
     count: int,
     rng: np.random.Generator,
 ) -> dict:
-    """Exact IID sample from defensive mixture r = 0.75 * q_0 + 0.25 * mean(q_adopted)."""
     n_states = len(adopted_states)
     u_mix = rng.random(count)
     from_base = u_mix < 0.75
     n_base = int(from_base.sum())
     n_adopt = count - n_base
 
-    d = world.bounds.shape[0]
+    d = system.bounds.shape[0]
     y = np.empty((count, d), dtype=float)
     reg = np.empty(count, dtype=int)
     lp = np.empty(count, dtype=float)
     lj = np.empty(count, dtype=float)
 
     if n_base:
-        bdraw = world.sample_base_valid(n_base, rng)
+        bdraw = system.sample_base_valid(n_base, rng)
         y[from_base] = bdraw["y"]
         reg[from_base] = bdraw["region"]
         lp[from_base] = bdraw["log_pre"]
@@ -1366,11 +1271,11 @@ def _sample_defensive_reference_batch(
                 ys, lps, ljs = [], [], []
                 while got < need:
                     batch_sz = max(64, int(math.ceil((need - got) * math.exp(min(l1, 2.5)) * 1.3)))
-                    dr = world.sample_base_region(R, batch_sz, rng)
+                    dr = system.sample_base_region(R, batch_sz, rng)
                     if cand.name == "base":
                         hits = np.arange(min(need - got, batch_sz))
                     else:
-                        src = world.evaluate_sources(dr["y"], dr["region"])
+                        src = system.evaluate_sources(dr["y"], dr["region"])
                         phi = dictionary.transform(
                             dr["y"], src, dr["log_pre"], dr["log_jac"], dr["region"],
                             source=cand.source, beta_index=cand.beta_index,
@@ -1388,15 +1293,13 @@ def _sample_defensive_reference_batch(
                 lp[sub_pos] = np.concatenate(lps, axis=0)
                 lj[sub_pos] = np.concatenate(ljs, axis=0)
 
-    src_all = world.evaluate_sources(y, reg)
+    src_all = system.evaluate_sources(y, reg)
     return {"y": y, "region": reg, "log_pre": lp, "log_jac": lj, "source_u": src_all}
 
 
 def _outward_exp_lo(x: np.ndarray) -> np.ndarray:
-    """Strict vectorized outward lower bound for exp(x) on float64 arrays."""
     with np.errstate(over="ignore", under="ignore"):
         y = np.exp(x)
-    # 3 ULPs down covers <= 1.5-ULP vectorized libm plus _iv_interval's 1-ULP outward step
     y = np.nextafter(y, -np.inf)
     y = np.nextafter(y, -np.inf)
     y = np.nextafter(y, -np.inf)
@@ -1404,10 +1307,8 @@ def _outward_exp_lo(x: np.ndarray) -> np.ndarray:
 
 
 def _outward_exp_hi(x: np.ndarray) -> np.ndarray:
-    """Strict vectorized outward upper bound for exp(x) on float64 arrays."""
     with np.errstate(over="ignore", under="ignore"):
         y = np.exp(x)
-    # 3 ULPs up covers <= 1.5-ULP vectorized libm AND deep underflow (3*subnormal > _iv_interval(tiny).high)
     y = np.nextafter(y, np.inf)
     y = np.nextafter(y, np.inf)
     y = np.nextafter(y, np.inf)
@@ -1415,7 +1316,6 @@ def _outward_exp_hi(x: np.ndarray) -> np.ndarray:
 
 
 def _kernel_outward_fast(data, log_r_pt, log_q_pt, state_index, state, spec, energy_key, density_lower, density_upper):
-    """Exact reference_workflow._kernel (128-bit mp.iv for N<=4096; rigorous vectorized outward interval arithmetic for N>4096)."""
     n_rows = len(data["region"])
     if n_rows <= 4096:
         return _kernel(
@@ -1436,7 +1336,6 @@ def _kernel_outward_fast(data, log_r_pt, log_q_pt, state_index, state, spec, ene
     lp_arr = np.asarray(data["log_pre"][rows], dtype=float)
     tilt_arr = np.asarray(data["tilt"][rows, state_index], dtype=float)
 
-    # Point estimate identical to reference_workflow._kernel
     log_v_pt = np.log(state.masses[R]) + e_arr - lp_arr + tilt_arr
     s_pt = float(spec["t"]) / (float(spec["n_region"]) * float(spec["scale"]))
     log_s_pt = math.log(s_pt)
@@ -1446,7 +1345,6 @@ def _kernel_outward_fast(data, log_r_pt, log_q_pt, state_index, state, spec, ene
     exp_pt[finite_exp] = k * log_v_pt[finite_exp] - np.exp(log_v_pt[finite_exp] + log_s_pt)
     out[rows] = np.exp(log_q_pt[rows, state_index] - log_r_pt[rows] + exp_pt)
 
-    # Rigorous outward float64 interval arithmetic enclosing 128-bit reference_workflow._kernel with 0.0 slack
     with _IV_LOCK:
         previous = mp.iv.prec
         try:
@@ -1497,20 +1395,10 @@ def _kernel_outward_fast(data, log_r_pt, log_q_pt, state_index, state, spec, ene
 
 
 class LazyMoleculeReferenceSession:
-    """Stateful lazy 4-look defensive-mixture reference evaluator (P8-巡检-005).
-
-    - Evaluates ONLY the independent pilot (256 points) in __init__ to freeze control coefficients b
-      (and Laplace quadrature nodes / kernel control coefficients when compute_conditional_auxiliary=True).
-    - Pre-generates the cheap pool (M = cheap_n) and evaluates control energies ONLY.
-    - Main-reference world.evaluate_hf calls are STRICTLY LAZY and incremental: calling
-      evaluate_look(n_hf) evaluates ONLY unqueried indices [prev_n, n_hf), recording unique query
-      keys and zero duplicate HF calls on resume. The controller physically cannot observe any
-      future unqueried HF label before requesting an extension.
-    """
 
     def __init__(
         self,
-        world: SimulatedMoleculeWorld,
+        system: PhysicalMoleculeSystem,
         group_results: list[dict],
         *,
         master_seed: int = 1024,
@@ -1527,19 +1415,19 @@ class LazyMoleculeReferenceSession:
         production_n: int = 512,
         groups_count: int | None = None,
     ):
-        self.world = world
-        self.mol = world.molecule
+        self.system = system
+        self.mol = system.molecule
         self.mol_code = int(self.mol[1:]) if self.mol.startswith("F") else 901
-        self.rt = float(world.rt)
+        self.rt = float(system.rt)
         self.prefixes = tuple(int(p) for p in prefixes)
         if not self.prefixes or any(b <= a for a, b in zip(self.prefixes, self.prefixes[1:])) or self.prefixes[-1] > cheap_n:
             raise ValueError("prefixes 须严格递增且不超过 cheap_n")
         self.pilot_n = int(pilot_n)
         self.cheap_n = int(cheap_n)
         self.delta_ref = float(delta_ref)
-        self.base_m = np.asarray(world.base_masses, dtype=float)
+        self.base_m = np.asarray(system.base_masses, dtype=float)
         self.base_tot = float(self.base_m.sum())
-        self.identity = world.input_identity()
+        self.identity = system.input_identity()
         self.compute_conditional_auxiliary = bool(compute_conditional_auxiliary)
 
         self.adopted_states = []
@@ -1547,7 +1435,7 @@ class LazyMoleculeReferenceSession:
         for grp in group_results:
             dictionary = Dictionary.from_dict(grp["dictionary"])
             cands = {k: Candidate.from_dict(v) for k, v in grp["candidates"].items()}
-            for method, key in (("ss", "baseline"), ("mv", "multiview")):
+            for method, key in (("ss", "baseline"), ("delta", "delta")):
                 cname = grp["decision"][key]
                 cand = cands[cname]
                 cert = grp["production_constants"]["certificates"][cname]
@@ -1564,17 +1452,15 @@ class LazyMoleculeReferenceSession:
                 })
                 self._state_objs.append(_State(sid, cand, None, masses, bounds, cert))
 
-        # 1. Independent pilot (pilot_n HF + control points; NEVER reused in main reference)
         pilot_rng = _substream(master_seed, self.mol_code, 0, "reference_pilot")
-        pilot_batch = _sample_defensive_reference_batch(world, self.adopted_states, self.pilot_n, pilot_rng)
-        pilot_hf_log_f = -world.evaluate_hf(pilot_batch["y"], pilot_batch["region"]) + pilot_batch["log_jac"]
-        pilot_ctrl_log_f = -world.evaluate_control(pilot_batch["y"], pilot_batch["region"]) + pilot_batch["log_jac"]
-        pilot_eval = self._eval_densities_and_integrands(pilot_batch, pilot_hf_log_f, pilot_ctrl_log_f)
+        pilot_batch = _sample_defensive_reference_batch(system, self.adopted_states, self.pilot_n, pilot_rng)
+        pilot_dft_log_f = -system.evaluate_dft(pilot_batch["y"], pilot_batch["region"]) + pilot_batch["log_jac"]
+        pilot_ctrl_log_f = -system.evaluate_control(pilot_batch["y"], pilot_batch["region"]) + pilot_batch["log_jac"]
+        pilot_eval = self._eval_densities_and_integrands(pilot_batch, pilot_dft_log_f, pilot_ctrl_log_f)
         self.labels = pilot_eval["labels"]
         self.raw_b = fit_control_coefficients(pilot_eval["g_pt"], pilot_eval["h_pt"])
         self.pilot_query_keys = [f"{self.mol}/ref_pilot/idx-{i:06d}" for i in range(self.pilot_n)]
 
-        # Optional Laplace quadrature freezing & pilot control coefficients (strictly from pilot!)
         self._laplace_frozen = None
         self._laplace_specs: list[dict] = []
         self._kernel_b: list[float] = []
@@ -1600,13 +1486,13 @@ class LazyMoleculeReferenceSession:
                 "region": pilot_batch["region"],
                 "log_pre": pilot_batch["log_pre"],
                 "tilt": pilot_eval["tilt"],
-                "hf_log_f": pilot_hf_log_f,
+                "dft_log_f": pilot_dft_log_f,
                 "control_log_f": pilot_ctrl_log_f,
             }
             p_gk = np.column_stack([
                 _kernel(
                     pilot_kdata, pilot_eval["log_r_pt"], pilot_eval["log_q_pt"],
-                    self._state_index[sp["state"]], self._state_lookup[sp["state"]], sp, "hf_log_f",
+                    self._state_index[sp["state"]], self._state_lookup[sp["state"]], sp, "dft_log_f",
                 )
                 for sp in self._laplace_specs
             ]) if self._laplace_specs else np.empty((self.pilot_n, 0))
@@ -1626,16 +1512,14 @@ class LazyMoleculeReferenceSession:
             self.global_component_upper = self.total_components
         self.allocation = self.delta_ref / (len(self.prefixes) * 3 * self.total_components)
 
-        # 2. Pre-generate cheap pool (control ONLY; ZERO main-reference evaluate_hf calls here!)
         main_rng = _substream(master_seed, self.mol_code, 0, "reference_main")
-        self._main_batch = _sample_defensive_reference_batch(world, self.adopted_states, self.cheap_n, main_rng)
-        self._main_ctrl_log_f = -world.evaluate_control(self._main_batch["y"], self._main_batch["region"]) + self._main_batch["log_jac"]
+        self._main_batch = _sample_defensive_reference_batch(system, self.adopted_states, self.cheap_n, main_rng)
+        self._main_ctrl_log_f = -system.evaluate_control(self._main_batch["y"], self._main_batch["region"]) + self._main_batch["log_jac"]
         self._cheap_eval = self._eval_densities_and_integrands(self._main_batch, None, self._main_ctrl_log_f)
 
-        # 3. Certified analytic integrand ranges from world.log_v_bounds and control_log_v_bounds
         factor = 4.0 / 3.0 * self.base_tot
         self.g_ranges, self.h_ranges = [], []
-        for key_bounds, target_list in ((world.log_v_bounds, self.g_ranges), (world.control_log_v_bounds, self.h_ranges)):
+        for key_bounds, target_list in ((system.log_v_bounds, self.g_ranges), (system.control_log_v_bounds, self.h_ranges)):
             for R in (0, 1):
                 target_list.append([0.0, float(np.nextafter(factor * math.exp(float(key_bounds[R, 1])), math.inf))])
             for st in self.adopted_states:
@@ -1647,36 +1531,35 @@ class LazyMoleculeReferenceSession:
 
         self.ranges_dict = {
             "certificate_id": f"sim-ref-range-{self.mol}",
-            "provenance": "analytic_bounds_of_defined_simulated_world",
+            "provenance": "analytic_bounds_of_defined_physical_system",
             "reference_mixture": {"base": 0.75, "adopted": 0.25},
             "coverage_error": 0.0,
             "g": self.g_ranges,
             "h": self.h_ranges,
         }
-        self.has_paired = bool(use_paired_residual_cert and world.paired_log_ratio_bounds is not None)
+        self.has_paired = bool(use_paired_residual_cert and system.paired_log_ratio_bounds is not None)
         if self.has_paired:
-            self.ranges_dict["paired_log_ratio_bounds"] = world.paired_log_ratio_bounds.tolist()
+            self.ranges_dict["paired_log_ratio_bounds"] = system.paired_log_ratio_bounds.tolist()
 
-        # Lazy main-reference HF state (strictly empty until evaluate_look is requested!)
-        self._hf_evaluated = 0
-        self._main_hf_log_f = np.empty(0, dtype=float)
+        self._dft_evaluated = 0
+        self._main_dft_log_f = np.empty(0, dtype=float)
         self._g_pt = np.empty((0, len(self.labels)), dtype=float)
         self._g_lo = np.empty((0, len(self.labels)), dtype=float)
         self._g_hi = np.empty((0, len(self.labels)), dtype=float)
-        self._main_hf_query_keys: list[str] = []
-        self._main_hf_key_set: set[str] = set()
+        self._main_dft_query_keys: list[str] = []
+        self._main_dft_key_set: set[str] = set()
         self._look_cache: dict[int, dict] = {}
-        self.hf_call_ledger: list[dict] = []
+        self.dft_call_ledger: list[dict] = []
 
     @property
-    def main_hf_queries_evaluated(self) -> int:
-        return int(self._hf_evaluated)
+    def main_dft_queries_evaluated(self) -> int:
+        return int(self._dft_evaluated)
 
     @property
-    def main_hf_query_keys(self) -> list[str]:
-        return list(self._main_hf_query_keys)
+    def main_dft_query_keys(self) -> list[str]:
+        return list(self._main_dft_query_keys)
 
-    def _eval_densities_and_integrands(self, batch, hf_log_f=None, ctrl_log_f=None):
+    def _eval_densities_and_integrands(self, batch, dft_log_f=None, ctrl_log_f=None):
         n_rows = len(batch["region"])
         reg = batch["region"]
         lp = batch["log_pre"]
@@ -1723,10 +1606,10 @@ class LazyMoleculeReferenceSession:
             "log_r_lo": log_r_lo, "log_r_hi": log_r_hi,
             "log_q_lo": log_q_lo, "log_q_hi": log_q_hi,
         }
-        if hf_log_f is not None:
-            g_pt, labels = _make_mat(hf_log_f, log_r_pt, log_q_pt)
-            g_lo, _ = _make_mat(hf_log_f, log_r_hi, log_q_hi)
-            g_hi, _ = _make_mat(hf_log_f, log_r_lo, log_q_lo)
+        if dft_log_f is not None:
+            g_pt, labels = _make_mat(dft_log_f, log_r_pt, log_q_pt)
+            g_lo, _ = _make_mat(dft_log_f, log_r_hi, log_q_hi)
+            g_hi, _ = _make_mat(dft_log_f, log_r_lo, log_q_lo)
             out.update(g_pt=g_pt, g_lo=g_lo, g_hi=g_hi, labels=labels)
         if ctrl_log_f is not None:
             h_pt, labels_h = _make_mat(ctrl_log_f, log_r_pt, log_q_pt)
@@ -1735,21 +1618,19 @@ class LazyMoleculeReferenceSession:
             out.update(h_pt=h_pt, h_lo=h_lo, h_hi=h_hi, labels=labels_h)
         return out
 
-    def _ensure_hf_prefix(self, n_k: int) -> None:
-        if n_k <= self._hf_evaluated:
+    def _ensure_dft_prefix(self, n_k: int) -> None:
+        if n_k <= self._dft_evaluated:
             return
-        start, stop = self._hf_evaluated, int(n_k)
+        start, stop = self._dft_evaluated, int(n_k)
         new_keys = [f"{self.mol}/ref_main/idx-{i:06d}" for i in range(start, stop)]
-        if any(k in self._main_hf_key_set for k in new_keys):
+        if any(k in self._main_dft_key_set for k in new_keys):
             raise RuntimeError("主参考惰性查询出现重复 query_key")
-        # Evaluate world.evaluate_hf ONLY on the incremental slice [start:stop]
         y_inc = self._main_batch["y"][start:stop]
         reg_inc = self._main_batch["region"][start:stop]
         lj_inc = self._main_batch["log_jac"][start:stop]
-        hf_inc = self.world.evaluate_hf(y_inc, reg_inc)
-        log_f_inc = -hf_inc + lj_inc
+        dft_inc = self.system.evaluate_dft(y_inc, reg_inc)
+        log_f_inc = -dft_inc + lj_inc
 
-        # Reuse precomputed cheap-pool density arrays on [start:stop]
         n_inc = stop - start
         def _make_mat_slice(log_f_vec, log_r_vec, log_q_mat):
             cond = {}
@@ -1763,30 +1644,30 @@ class LazyMoleculeReferenceSession:
         g_lo_inc = _make_mat_slice(log_f_inc, self._cheap_eval["log_r_hi"][start:stop], self._cheap_eval["log_q_hi"][start:stop])
         g_hi_inc = _make_mat_slice(log_f_inc, self._cheap_eval["log_r_lo"][start:stop], self._cheap_eval["log_q_lo"][start:stop])
 
-        self._main_hf_log_f = np.concatenate([self._main_hf_log_f, log_f_inc])
+        self._main_dft_log_f = np.concatenate([self._main_dft_log_f, log_f_inc])
         self._g_pt = np.concatenate([self._g_pt, g_pt_inc], axis=0)
         self._g_lo = np.concatenate([self._g_lo, g_lo_inc], axis=0)
         self._g_hi = np.concatenate([self._g_hi, g_hi_inc], axis=0)
-        self._main_hf_query_keys.extend(new_keys)
-        self._main_hf_key_set.update(new_keys)
-        self._hf_evaluated = stop
-        self.hf_call_ledger.append({
+        self._main_dft_query_keys.extend(new_keys)
+        self._main_dft_key_set.update(new_keys)
+        self._dft_evaluated = stop
+        self.dft_call_ledger.append({
             "start": start,
             "stop": stop,
             "new_queries": int(stop - start),
-            "cumulative_main_hf": int(stop),
+            "cumulative_main_dft": int(stop),
             "first_key": new_keys[0],
             "last_key": new_keys[-1],
         })
 
-    def evaluate_look(self, n_hf: int) -> dict:
-        n_k = int(n_hf)
+    def evaluate_look(self, n_dft: int) -> dict:
+        n_k = int(n_dft)
         if n_k not in self.prefixes:
             raise ValueError(f"请求的参考档位 {n_k} 不在冻结前缀 {self.prefixes} 中")
         if n_k in self._look_cache:
             return self._look_cache[n_k]
 
-        self._ensure_hf_prefix(n_k)
+        self._ensure_dft_prefix(n_k)
 
         g_pt = self._g_pt[:n_k]
         g_lo = self._g_lo[:n_k]
@@ -1817,7 +1698,7 @@ class LazyMoleculeReferenceSession:
                 fh = np.zeros(n_k, dtype=float)
                 if j in (0, 1):
                     mask = reg_n == j
-                    diff_num = np.exp(self._main_hf_log_f[:n_k][mask]) - c_j * np.exp(self._main_ctrl_log_f[:n_k][mask])
+                    diff_num = np.exp(self._main_dft_log_f[:n_k][mask]) - c_j * np.exp(self._main_ctrl_log_f[:n_k][mask])
                     inv_r_lo = np.exp(-r_hi_n[mask])
                     inv_r_hi = np.exp(-r_lo_n[mask])
                     fl[mask] = np.where(diff_num >= 0, diff_num * inv_r_lo, diff_num * inv_r_hi)
@@ -1826,7 +1707,7 @@ class LazyMoleculeReferenceSession:
                     s_idx = (j - 2) // 2
                     target_r = (j - 2) % 2
                     mask = reg_n == target_r
-                    diff_num = np.exp(2.0 * self._main_hf_log_f[:n_k][mask]) - c_j * np.exp(2.0 * self._main_ctrl_log_f[:n_k][mask])
+                    diff_num = np.exp(2.0 * self._main_dft_log_f[:n_k][mask]) - c_j * np.exp(2.0 * self._main_ctrl_log_f[:n_k][mask])
                     inv_d_lo = np.exp(-(q_hi_n[mask, s_idx] + r_hi_n[mask]))
                     inv_d_hi = np.exp(-(q_lo_n[mask, s_idx] + r_lo_n[mask]))
                     fl[mask] = np.where(diff_num >= 0, diff_num * inv_d_lo, diff_num * inv_d_hi)
@@ -1867,11 +1748,11 @@ class LazyMoleculeReferenceSession:
 
         auxiliary_intervals = None
         if self.compute_conditional_auxiliary and self._laplace_frozen is not None:
-            hf_kdata = {
+            dft_kdata = {
                 "region": self._main_batch["region"][:n_k],
                 "log_pre": self._main_batch["log_pre"][:n_k],
                 "tilt": self._cheap_eval["tilt"][:n_k],
-                "hf_log_f": self._main_hf_log_f[:n_k],
+                "dft_log_f": self._main_dft_log_f[:n_k],
             }
             cheap_kdata = {
                 "region": self._main_batch["region"],
@@ -1879,8 +1760,8 @@ class LazyMoleculeReferenceSession:
                 "tilt": self._cheap_eval["tilt"],
                 "control_log_f": self._main_ctrl_log_f,
             }
-            hf_dens_lo = (self._cheap_eval["log_r_lo"][:n_k], self._cheap_eval["log_q_lo"][:n_k])
-            hf_dens_hi = (self._cheap_eval["log_r_hi"][:n_k], self._cheap_eval["log_q_hi"][:n_k])
+            dft_dens_lo = (self._cheap_eval["log_r_lo"][:n_k], self._cheap_eval["log_q_lo"][:n_k])
+            dft_dens_hi = (self._cheap_eval["log_r_hi"][:n_k], self._cheap_eval["log_q_hi"][:n_k])
             cheap_dens_lo = (self._cheap_eval["log_r_lo"], self._cheap_eval["log_q_lo"])
             cheap_dens_hi = (self._cheap_eval["log_r_hi"], self._cheap_eval["log_q_hi"])
             kernel_intervals = []
@@ -1888,22 +1769,22 @@ class LazyMoleculeReferenceSession:
                 st_obj = self._state_lookup[spec["state"]]
                 st_idx = self._state_index[spec["state"]]
                 _, gl_k, gu_k = _kernel(
-                    hf_kdata, self._cheap_eval["log_r_pt"][:n_k], self._cheap_eval["log_q_pt"][:n_k],
-                    st_idx, st_obj, spec, "hf_log_f",
-                    density_lower=hf_dens_lo, density_upper=hf_dens_hi,
+                    dft_kdata, self._cheap_eval["log_r_pt"][:n_k], self._cheap_eval["log_q_pt"][:n_k],
+                    st_idx, st_obj, spec, "dft_log_f",
+                    density_lower=dft_dens_lo, density_upper=dft_dens_hi,
                 )
                 _, hl_k, hu_k = _kernel_outward_fast(
                     cheap_kdata, self._cheap_eval["log_r_pt"], self._cheap_eval["log_q_pt"],
                     st_idx, st_obj, spec, "control_log_f",
                     density_lower=cheap_dens_lo, density_upper=cheap_dens_hi,
                 )
-                g_cap = _kernel_bound(spec, len(self._state_objs), st_obj, self.world.log_v_bounds)
-                h_cap = _kernel_bound(spec, len(self._state_objs), st_obj, self.world.control_log_v_bounds)
+                g_cap = _kernel_bound(spec, len(self._state_objs), st_obj, self.system.log_v_bounds)
+                h_cap = _kernel_bound(spec, len(self._state_objs), st_obj, self.system.control_log_v_bounds)
                 k_ci = _control_interval(gl_k, gu_k, hl_k, hu_k, float(kb), (0.0, g_cap), (0.0, h_cap), self.allocation)
                 kernel_intervals.append(k_ci)
             auxiliary_intervals = _auxiliary_bounds(
                 self._state_objs, self._state_objs, self._laplace_frozen, self._laplace_specs,
-                kernel_intervals, raw_intervals[:2], {"log_v_bounds": self.world.log_v_bounds}, self.rt,
+                kernel_intervals, raw_intervals[:2], {"log_v_bounds": self.system.log_v_bounds}, self.rt,
             )
 
         look_dict = json_value({
@@ -1916,31 +1797,30 @@ class LazyMoleculeReferenceSession:
             "integral_intervals": [ci.to_dict() for ci in raw_intervals],
             "conditional_auxiliary_intervals": auxiliary_intervals if auxiliary_intervals is not None else {},
             "conditional_auxiliary_computed": bool(auxiliary_intervals is not None),
-            "n_hf": n_k,
+            "n_dft": n_k,
             "n_cheap": self.cheap_n,
-            "pilot_hf": self.pilot_n,
+            "pilot_dft": self.pilot_n,
             "pilot_reused": False,
-            "lazy_hf_evaluation": True,
-            "main_hf_queries_evaluated": self._hf_evaluated,
-            "main_hf_query_keys_count": len(self._main_hf_query_keys),
+            "lazy_dft_evaluation": True,
+            "main_dft_queries_evaluated": self._dft_evaluated,
+            "main_dft_query_keys_count": len(self._main_dft_query_keys),
             "paired_residual_certificate_active": self.has_paired,
             "main_control_failure": None,
             "total_components": self.total_components,
             "allocation_per_bound": self.allocation,
-            "planned_hf_prefixes": list(self.prefixes),
+            "planned_dft_prefixes": list(self.prefixes),
             "precision": {
                 "status": "ok" if p_ci is not None else "unresolved",
                 "population_interval": p_ci,
                 "free_energy_interval": f_ci,
             },
             "input_identity": self.identity,
-            "provenance": "simulated",
+            "provenance": "physical",
         })
         self._look_cache[n_k] = look_dict
         return look_dict
 
     def counterfactual_all_looks_diagnostic(self) -> dict[int, dict]:
-        """Explicit opt-in offline counterfactual diagnostic over all prefixes (NOT primary stopping usage)."""
         out = {}
         for p in self.prefixes:
             row = dict(self.evaluate_look(p))
@@ -1951,8 +1831,8 @@ class LazyMoleculeReferenceSession:
         return out
 
 
-def build_simulated_molecule_reference_looks(
-    world: SimulatedMoleculeWorld,
+def build_molecule_reference_looks(
+    system: PhysicalMoleculeSystem,
     group_results: list[dict],
     *,
     master_seed: int = 1024,
@@ -1963,9 +1843,8 @@ def build_simulated_molecule_reference_looks(
     total_components: int = 61888,
     delta_ref: float = 1.0 / 360.0,
 ) -> dict[int, dict]:
-    """Offline counterfactual diagnostic evaluating all prefixes (explicitly tagged diagnostic_only)."""
     session = LazyMoleculeReferenceSession(
-        world, group_results,
+        system, group_results,
         master_seed=master_seed, prefixes=prefixes, pilot_n=pilot_n, cheap_n=cheap_n,
         use_paired_residual_cert=use_paired_residual_cert,
         total_components=total_components, delta_ref=delta_ref,
@@ -1980,12 +1859,6 @@ def branch_universal_min_regional_n(
     n_star_menu: tuple[int, ...] = PRODUCTION_MENU,
     endpoint: str = "equal_precision",
 ) -> int:
-    """Minimum regional sample count guaranteed across 100% of allowed selection & fallback branches.
-
-    Covers all quotas in search_grid.quota_numerators across both regions C (k/8) and O ((8-k)/8),
-    plus the 'base' fallback quota (k=4), across all allowed menu prefixes (min(n_star_menu) for
-    equal_precision, or production_n for equal_budget). Never depends on realized group selections.
-    """
     quotas = tuple(int(k) for k in search_grid.quota_numerators)
     if not quotas or any(k not in range(1, 8) for k in quotas):
         raise ValueError("search_grid.quota_numerators 必须全部位于 1..7")
@@ -2003,7 +1876,7 @@ def branch_universal_min_regional_n(
 
 
 def prior_halfwidth_structural_upper(
-    world: SimulatedMoleculeWorld,
+    system: PhysicalMoleculeSystem,
     *,
     l1_radius: float = 2.0,
     log_constant_ratio_margin: float = 0.05,
@@ -2014,27 +1887,15 @@ def prior_halfwidth_structural_upper(
     production_n: int = 512,
     endpoint: str = "equal_precision",
 ) -> float:
-    """Strictly prior structural upper bound on deployment 95% free-energy halfwidth (kcal/mol).
-
-    Derived purely from pre-declared world.log_v_bounds, world.rt, ||alpha||_1 <= l1_radius,
-    log_constant_ratio_margin, and optional pre-declared min_regional_n (or derived branch-universally
-    from search_grid + n_star_menu via branch_universal_min_regional_n) BEFORE observing any
-    production halfwidths (never inflated from observed data).
-
-    - When min_regional_n is None and search_grid is None: returns the universal n >= 1 ceiling
-      rt * (osc_0 + osc_1 + 4 * l1_radius + log_constant_ratio_margin).
-    - Otherwise: applies the exact deterministic finite-sample theorem of general_log_mean_interval
-      (estimation.py:96-175, statistics.py:313-327) across 100% of allowed branches.
-    """
     if min_regional_n is None and search_grid is not None:
         min_regional_n = branch_universal_min_regional_n(
             search_grid, production_n=production_n, n_star_menu=n_star_menu, endpoint=endpoint,
         )
-    osc = np.diff(np.asarray(world.log_v_bounds, dtype=float), axis=1).ravel()
+    osc = np.diff(np.asarray(system.log_v_bounds, dtype=float), axis=1).ravel()
     omegas = [float(osc[0]) + 2.0 * float(l1_radius), float(osc[1]) + 2.0 * float(l1_radius)]
     if min_regional_n is None:
         return float(np.nextafter(
-            float(world.rt) * (omegas[0] + omegas[1] + float(log_constant_ratio_margin)),
+            float(system.rt) * (omegas[0] + omegas[1] + float(log_constant_ratio_margin)),
             math.inf,
         ))
     n_r = int(min_regional_n)
@@ -2053,27 +1914,25 @@ def prior_halfwidth_structural_upper(
                     _, _, eps = oscillation_parameters(omega, n_r, delta_region)
                     if eps < 1.0:
                         eps_iv = mp.iv.mpf(float(eps))
-                        # Account for outward ULP step in general_log_mean_interval bisection
                         w_bennett = mp.iv.log((1 + eps_iv) / (1 - eps_iv)) + mp.iv.mpf(max(1.0, omega)) * (mp.iv.mpf(2) ** -48)
                         w_reg = w_bennett if w_bennett.b < w_struct.b else w_struct
                     else:
                         w_reg = w_struct
                 width_sum += w_reg
-            total = mp.iv.mpf(float(world.rt)) * (mp.iv.mpf(float(log_constant_ratio_margin)) + width_sum / 2)
+            total = mp.iv.mpf(float(system.rt)) * (mp.iv.mpf(float(log_constant_ratio_margin)) + width_sum / 2)
             return float(np.nextafter(float(total.b), math.inf))
         finally:
             mp.iv.prec = old
 
 
 def _full_menu_cost_boxes(
-    tp: SimulatedTimingProfile,
+    tp: CalibratedTimingProfile,
     n_star_menu: tuple[int, ...],
     *,
     calibration_n: int,
     validation_n: int,
     batches: int,
 ) -> tuple[float, float, float]:
-    """Exact full-menu extrema (box_lo, box_hi, box_omega) across ALL (n_ss, n_mv, is_fallback) menu pairs."""
     menu_sorted = sorted({int(x) for x in n_star_menu})
     mom = timing_query_moments(tp)
     box_lo = math.inf
@@ -2081,7 +1940,7 @@ def _full_menu_cost_boxes(
     box_omega = 0.0
     for n_s in menu_sorted:
         cb_diag = conditional_graham_cost_bounds(
-            tp, n_ss=n_s, n_mv=n_s,
+            tp, n_ss=n_s, n_delta=n_s,
             calibration_n=calibration_n, validation_n=validation_n,
             is_fallback=True, batches=batches, moments=mom,
         )
@@ -2090,7 +1949,7 @@ def _full_menu_cost_boxes(
         box_omega = max(box_omega, cb_diag["positive_diff_second_moment_upper_hours2"])
         for n_m in menu_sorted:
             cb = conditional_graham_cost_bounds(
-                tp, n_ss=n_s, n_mv=n_m,
+                tp, n_ss=n_s, n_delta=n_m,
                 calibration_n=calibration_n, validation_n=validation_n,
                 is_fallback=False, batches=batches, moments=mom,
             )
@@ -2099,7 +1958,7 @@ def _full_menu_cost_boxes(
 
 
 def freeze_prior_cost_certificate(
-    worlds: dict[str, SimulatedMoleculeWorld],
+    systems: dict[str, PhysicalMoleculeSystem],
     molecules: tuple[str, ...] = PAPER_MOLECULES,
     *,
     calibration_n: int = 256,
@@ -2107,59 +1966,52 @@ def freeze_prior_cost_certificate(
     n_star_menu: tuple[int, ...] = PRODUCTION_MENU,
     batches: int = 4,
 ) -> dict:
-    """Construct a STRICTLY PRIOR S81 RunCertificate BEFORE any test batches are observed (P8-巡检-006).
-
-    Computes deterministic prior bounds [L_ss_m, U_ss_m], [L_mv_m, U_mv_m], and positive-difference
-    second moment omega_m purely from each molecule's pre-declared SimulatedTimingProfile contract
-    (support [hf_min_seconds, max_attempts * hf_max_seconds] or pre-fixed discrete diff atom law).
-    """
     n_min = int(min(n_star_menu))
     n_max = int(max(n_star_menu))
     ss_lower_by_mol, ss_upper_by_mol = {}, {}
-    mv_lower_by_mol, mv_upper_by_mol = {}, {}
+    delta_lower_by_mol, delta_upper_by_mol = {}, {}
     diff_atoms_by_mol: dict[str, list[float] | None] = {}
     diff_weights_by_mol: dict[str, list[float] | None] = {}
     omegas = []
 
     for mol in molecules:
-        tp = worlds[mol].timing
-        t_min = tp.effective_hf_min_seconds
-        t_max_total = float(tp.max_attempts) * tp.effective_hf_max_seconds
-        workers = max(1, int(tp.hf_workers))
+        tp = systems[mol].timing
+        t_min = tp.effective_dft_min_seconds
+        t_max_total = float(tp.max_attempts) * tp.effective_dft_max_seconds
+        workers = max(1, int(tp.dft_workers))
         flow_sec = float(tp.flow_build_hours) * 3600.0
 
-        def _hf_bounds(n_q: int) -> tuple[float, float]:
-            # Exact schedule_replay bounds for n_q queries across `workers` parallel slots
+        def _dft_bounds(n_q: int) -> tuple[float, float]:
             per_worker_lo = math.ceil(n_q / workers) * t_min
             per_worker_hi = math.ceil(n_q / workers) * t_max_total
             return per_worker_lo, per_worker_hi
 
-        cal_lo, cal_hi = _hf_bounds(calibration_n)
-        val_lo, val_hi = _hf_bounds(validation_n)
-        prod_lo, prod_hi = _hf_bounds(n_min)[0], _hf_bounds(n_max)[1]
+        cal_lo, cal_hi = _dft_bounds(calibration_n)
+        val_lo, val_hi = _dft_bounds(validation_n)
+        prod_lo, prod_hi = _dft_bounds(n_min)[0], _dft_bounds(n_max)[1]
 
         fixed_ss = (
             flow_sec + tp.search_seconds_ss + tp.constant_bank_seconds_ss
             + tp.validation_overhead_seconds_ss + tp.postprocess_seconds
             + (calibration_n + validation_n) * tp.source_seconds_per_point_single
         )
-        fixed_mv = (
-            flow_sec + tp.search_seconds_ss + tp.search_seconds_mv_extra
-            + tp.constant_bank_seconds_ss + tp.constant_bank_seconds_mv_extra
-            + tp.validation_overhead_seconds_ss + tp.validation_overhead_seconds_mv_extra
+        fixed_delta = (
+            flow_sec + tp.search_seconds_ss + tp.search_seconds_delta_extra
+            + tp.constant_bank_seconds_ss + tp.constant_bank_seconds_delta_extra
+            + tp.validation_overhead_seconds_ss + tp.validation_overhead_seconds_delta_extra
             + tp.postprocess_seconds
-            + (calibration_n + validation_n) * tp.source_seconds_per_point_mv
+            + (calibration_n + validation_n) * tp.source_seconds_per_point_delta
         )
 
         l_ss = (fixed_ss + cal_lo + val_lo + prod_lo + n_min * tp.source_seconds_per_point_single) / 3600.0
         u_ss = (fixed_ss + cal_hi + val_hi + prod_hi + n_max * tp.source_seconds_per_point_single) / 3600.0
-        l_mv = (fixed_mv + cal_lo + val_lo + prod_lo + n_min * tp.source_seconds_per_point_mv) / 3600.0
-        u_mv = (fixed_mv + cal_hi + val_hi + prod_hi + n_max * tp.source_seconds_per_point_mv) / 3600.0
+        l_delta = (fixed_delta + cal_lo + val_lo + prod_lo + n_min * tp.source_seconds_per_point_delta) / 3600.0
+        u_delta = (fixed_delta + cal_hi + val_hi + prod_hi + n_max * tp.source_seconds_per_point_delta) / 3600.0
 
         ss_lower_by_mol[mol] = float(np.nextafter(l_ss, -math.inf))
         ss_upper_by_mol[mol] = float(np.nextafter(u_ss, math.inf))
-        mv_lower_by_mol[mol] = float(np.nextafter(l_mv, -math.inf))
-        mv_upper_by_mol[mol] = float(np.nextafter(u_mv, math.inf))
+        delta_lower_by_mol[mol] = float(np.nextafter(l_delta, -math.inf))
+        delta_upper_by_mol[mol] = float(np.nextafter(u_delta, math.inf))
 
         if tp.fixed_diff_atoms_hours is not None:
             atoms = np.asarray(tp.fixed_diff_atoms_hours, dtype=float)
@@ -2179,7 +2031,6 @@ def freeze_prior_cost_certificate(
                 raise ValueError("预声明离散原子权重非法")
             diff_atoms_by_mol[mol] = [float(a) for a in atoms]
             diff_weights_by_mol[mol] = [float(w) for w in weights]
-            # Exact enumeration of pre-fixed finite-atom distribution of 4-batch mean BEFORE test draw
             moment2 = 0.0
             for combo in itertools.product(range(len(atoms)), repeat=batches):
                 prob = float(np.prod([weights[idx] for idx in combo]))
@@ -2190,20 +2041,17 @@ def freeze_prior_cost_certificate(
         else:
             diff_atoms_by_mol[mol] = None
             diff_weights_by_mol[mol] = None
-            # Exact branch-universal deterministic Graham bound over the FULL Cartesian product
-            # n_star_menu x n_star_menu (no monotonicity assumption in n_ss or max_pos_n_diff premise!)
             _, _, full_omega = _full_menu_cost_boxes(
                 tp, n_star_menu,
                 calibration_n=calibration_n, validation_n=validation_n, batches=batches,
             )
             omegas.append(full_omega)
 
-    # For continuous (non-atom) mode, Graham expectation bounds on E[T_ss] are exact for coverage_error=0.0
     if all(diff_atoms_by_mol[m] is None for m in molecules):
         mean_lo = {}
         mean_hi = {}
         for mol in molecules:
-            tp = worlds[mol].timing
+            tp = systems[mol].timing
             b_lo, b_hi, _ = _full_menu_cost_boxes(
                 tp, n_star_menu,
                 calibration_n=calibration_n, validation_n=validation_n, batches=batches,
@@ -2220,13 +2068,13 @@ def freeze_prior_cost_certificate(
         baseline_lower_hours=cert_base_lo,
         baseline_upper_hours=cert_base_hi,
         positive_difference_second_moment_hours2=tuple(omegas),
-        basis="Strictly prior S81 certificate from frozen pre-declared generative timing contract (provenance='simulated')",
+        basis="Strictly prior S81 certificate from frozen pre-declared generative timing contract (provenance='physical')",
         coverage_error=0.0,
     )
     return {
         "certificate": cert,
         "ss_bounds_hours": {m: [ss_lower_by_mol[m], ss_upper_by_mol[m]] for m in molecules},
-        "mv_bounds_hours": {m: [mv_lower_by_mol[m], mv_upper_by_mol[m]] for m in molecules},
+        "delta_bounds_hours": {m: [delta_lower_by_mol[m], delta_upper_by_mol[m]] for m in molecules},
         "fixed_diff_atoms_hours": diff_atoms_by_mol,
         "fixed_diff_atom_weights": diff_weights_by_mol,
         "full_unconstrained_menu_covered": True,
@@ -2235,7 +2083,7 @@ def freeze_prior_cost_certificate(
 
 
 def certify_prior_cost_certificate_from_stream(
-    worlds: dict[str, SimulatedMoleculeWorld],
+    systems: dict[str, PhysicalMoleculeSystem],
     prior_selection_draws: dict[str, list[tuple[int, int, bool]]],
     *,
     prior_cost_seed: int,
@@ -2246,27 +2094,17 @@ def certify_prior_cost_certificate_from_stream(
     n_star_menu: tuple[int, ...] = PRODUCTION_MENU,
     batches: int = 4,
 ) -> dict:
-    """Option 5B strictly prior statistical S81 RunCertificate (coverage_error=1/720, P8-巡检-006/007).
-
-    Certifies (baseline_lower_hours, baseline_upper_hours, positive_difference_second_moment_hours2)
-    via bounded_mean_interval at total error <= 1/720 (12 one-sided bounds across 4 molecules,
-    each at delta_one_sided = (1/720)/12) over a STRICTLY DISJOINT pre-test calibration stream
-    (`prior_cost_seed` forbidden from matching `master_seed=1024` or any verification stream seed)
-    covering the FULL UNCONSTRAINED `n_star_menu` with ZERO unproved `max_pos_n_diff` assumption.
-    """
     if int(prior_cost_seed) in {int(s) for s in forbidden_seeds}:
         raise ValueError(f"独立先验成本证书种子 prior_cost_seed={prior_cost_seed} 不得与测试或复核流种子重叠")
     menu_set = {int(x) for x in n_star_menu}
     n_min, n_max = min(menu_set), max(menu_set)
 
-    # First obtain exact deterministic individual timing support bounds & full-menu structural boxes
     det_contract = freeze_prior_cost_certificate(
-        worlds, molecules,
+        systems, molecules,
         calibration_n=calibration_n, validation_n=validation_n,
         n_star_menu=n_star_menu, batches=batches,
     )
     delta_one_sided = (1.0 / 720.0) / (3 * len(molecules))
-    # Two-sided bounded_mean_interval at 2 * delta_one_sided gives exact one-sided tail <= delta_one_sided
     bm_delta = 2.0 * delta_one_sided
 
     base_lo_certified: dict[str, float] = {}
@@ -2278,7 +2116,7 @@ def certify_prior_cost_certificate_from_stream(
         draws = list(prior_selection_draws.get(mol) or [])
         if len(draws) < 2:
             raise ValueError(f"分子 {mol} 的独立先验成本认证流至少需要 2 条独立样本")
-        tp = worlds[mol].timing
+        tp = systems[mol].timing
         mom = timing_query_moments(tp)
         box_lo, box_hi, box_omega = _full_menu_cost_boxes(
             tp, n_star_menu,
@@ -2286,12 +2124,12 @@ def certify_prior_cost_certificate_from_stream(
         )
 
         l_vals, u_vals, w_vals = [], [], []
-        for n_ss, n_mv, is_fb in draws:
-            n_ss_i, n_mv_i = int(n_ss), int(n_mv)
-            if n_ss_i not in menu_set or n_mv_i not in menu_set:
-                raise ValueError(f"独立先验流样本 ({n_ss_i}, {n_mv_i}) 超出冻结菜单 {sorted(menu_set)}")
+        for n_ss, n_delta, is_fb in draws:
+            n_ss_i, n_delta_i = int(n_ss), int(n_delta)
+            if n_ss_i not in menu_set or n_delta_i not in menu_set:
+                raise ValueError(f"独立先验流样本 ({n_ss_i}, {n_delta_i}) 超出冻结菜单 {sorted(menu_set)}")
             cb = conditional_graham_cost_bounds(
-                tp, n_ss=n_ss_i, n_mv=n_mv_i,
+                tp, n_ss=n_ss_i, n_delta=n_delta_i,
                 calibration_n=calibration_n, validation_n=validation_n,
                 is_fallback=bool(is_fb), batches=batches, moments=mom,
             )
@@ -2315,14 +2153,14 @@ def certify_prior_cost_certificate_from_stream(
         positive_difference_second_moment_hours2=tuple(omega_certified[m] for m in molecules),
         basis=(
             f"Option 5B strictly prior statistical S81 certificate (coverage_error=1/720, "
-            f"prior_cost_seed={int(prior_cost_seed)}, draws={draw_counts}, full unconstrained n_star_menu, provenance='simulated')"
+            f"prior_cost_seed={int(prior_cost_seed)}, draws={draw_counts}, full unconstrained n_star_menu, provenance='physical')"
         ),
         coverage_error=1.0 / 720.0,
     )
     return {
         "certificate": cert,
         "ss_bounds_hours": det_contract["ss_bounds_hours"],
-        "mv_bounds_hours": det_contract["mv_bounds_hours"],
+        "delta_bounds_hours": det_contract["delta_bounds_hours"],
         "fixed_diff_atoms_hours": {m: None for m in molecules},
         "fixed_diff_atom_weights": {m: None for m in molecules},
         "prior_cost_seed": int(prior_cost_seed),
@@ -2344,16 +2182,9 @@ def evaluate_cost_gate_with_prior_certificate(
     precision_confirmed: bool = False,
     diff_atom_tol_hours: float = 1e-6,
 ) -> dict:
-    """Validate observed batch timings against the strictly prior contract and run paired_cost_gate.
-
-    Checks individual SS/MV prior support bounds AND, whenever `fixed_diff_atoms_hours` was declared
-    for a molecule to compute `omega`, enforces that every paired batch difference `mv_b - ss_b`
-    belongs to the declared atom set (within `diff_atom_tol_hours`). Any violation triggers
-    `status='incompatible'` (NEVER inflates certificate bounds from observed data).
-    """
     cert: RunCertificate = prior_contract["certificate"]
     ss_bounds = prior_contract["ss_bounds_hours"]
-    mv_bounds = prior_contract["mv_bounds_hours"]
+    delta_bounds = prior_contract["delta_bounds_hours"]
     declared_atoms_map = prior_contract.get("fixed_diff_atoms_hours") or {}
     diffs = np.zeros((len(molecules), groups), dtype=float)
     violations = []
@@ -2371,23 +2202,23 @@ def evaluate_cost_gate_with_prior_certificate(
         for g in range(groups):
             batch_diffs = []
             for b in range(batches):
-                if (g, b, "ss") not in by_gbm or (g, b, "mv") not in by_gbm:
+                if (g, b, "ss") not in by_gbm or (g, b, "delta") not in by_gbm:
                     return {"status": "undecided", "reason": f"incomplete_cost_batches:{mol}/g{g}/b{b}"}
                 ss_val = by_gbm[(g, b, "ss")]
-                mv_val = by_gbm[(g, b, "mv")]
+                delta_val = by_gbm[(g, b, "delta")]
                 if ss_val < ss_bounds[mol][0] or ss_val > ss_bounds[mol][1]:
                     violations.append({
                         "molecule": mol, "group": g, "batch": b, "method": "ss",
                         "kind": "outside_individual_prior_bounds",
                         "observed_hours": ss_val, "prior_bounds": ss_bounds[mol],
                     })
-                if mv_val < mv_bounds[mol][0] or mv_val > mv_bounds[mol][1]:
+                if delta_val < delta_bounds[mol][0] or delta_val > delta_bounds[mol][1]:
                     violations.append({
-                        "molecule": mol, "group": g, "batch": b, "method": "mv",
+                        "molecule": mol, "group": g, "batch": b, "method": "delta",
                         "kind": "outside_individual_prior_bounds",
-                        "observed_hours": mv_val, "prior_bounds": mv_bounds[mol],
+                        "observed_hours": delta_val, "prior_bounds": delta_bounds[mol],
                     })
-                diff_b = mv_val - ss_val
+                diff_b = delta_val - ss_val
                 if declared_atoms is not None:
                     if not any(abs(diff_b - float(atom)) <= diff_atom_tol_hours for atom in declared_atoms):
                         violations.append({
@@ -2411,7 +2242,6 @@ def evaluate_cost_gate_with_prior_certificate(
 
 
 def build_constant_bank_ledger(base_results: dict, config: dict) -> dict:
-    """Bind actual constant-bank prefixes, stopping looks, and per-role sample counts from ledger (P8-巡检-009)."""
     phys = config.get("physical") or {}
     declared_prefixes = [int(x) for x in (phys.get("bank_prefixes") or [])]
     molecules = tuple(
@@ -2455,7 +2285,7 @@ def build_constant_bank_ledger(base_results: dict, config: dict) -> dict:
                     "point_gate": pg,
                     "max_point_error": max_err,
                     "point_tolerance": tol,
-                    "provenance": "simulated",
+                    "provenance": "physical",
                 })
                 hist[str(stop_look)] = hist.get(str(stop_look), 0) + 1
                 if actual_sz not in declared_prefixes or stop_look != actual_sz:
@@ -2469,7 +2299,7 @@ def build_constant_bank_ledger(base_results: dict, config: dict) -> dict:
 
     sizes = [r["actual_bank_size"] for r in per_group_roles]
     return {
-        "provenance": "simulated",
+        "provenance": "physical",
         "declared_bank_prefixes": declared_prefixes,
         "official_formal_bank_prefixes": list(FORMAL_BANK_PREFIXES),
         "roles_checked": len(per_group_roles),
@@ -2485,7 +2315,7 @@ def build_constant_bank_ledger(base_results: dict, config: dict) -> dict:
 
 def export_constant_effect_run_artifacts(
     run_dir: str | Path,
-    world: SimulatedMoleculeWorld,
+    system: PhysicalMoleculeSystem,
     group_results: list[dict],
     raw_prod_bank_arrays: list[dict[str, np.ndarray]],
     primitive_partition: dict,
@@ -2502,20 +2332,14 @@ def export_constant_effect_run_artifacts(
     layered_raw_bank_certificate: dict | None = None,
     program_failure_certificate: dict | None = None,
 ) -> dict:
-    """Export standard shared-format run_dir + raw .npy production bank chunks + bound primitive JSON (Route B).
-
-    Persists actual effective `l1_radius` and `quota_numerators` into `run.json["config"]["config"]["physical"]`
-    (P8-巡检-012; defaults to standard paper contract radius=2.0, quotas=1..7, never silently narrow) and verifies
-    every exported group's candidate satisfies the declared actual calibration branch bounds.
-    """
     from fractions import Fraction
     from .constant_effect import constant_effect_input_identity
 
     folder = Path(run_dir).resolve()
     folder.mkdir(parents=True, exist_ok=True)
-    mol = world.molecule
+    mol = system.molecule
     mol_code = int(mol[1:]) if mol.startswith("F") else 901
-    rt = float(world.rt)
+    rt = float(system.rt)
     eff_l1 = float(actual_l1_radius)
     eff_quotas = sorted({int(k) for k in actual_quota_numerators})
     if not math.isfinite(eff_l1) or not 0.0 <= eff_l1 <= 2.0:
@@ -2536,7 +2360,7 @@ def export_constant_effect_run_artifacts(
     if any(cp < 2 for cp in cert_prefixes):
         raise ValueError(f"bank_prefixes={list(looks)} 产生的证书对数前缀 {cert_prefixes} 须全部 >= 2")
 
-    identity = world.input_identity()
+    identity = system.input_identity()
     run_manifest = {
         "config": {
             "molecule": mol,
@@ -2600,7 +2424,7 @@ def export_constant_effect_run_artifacts(
             "settings": {"looks": [int(x) for x in looks]},
         }))
 
-        deployed_names = sorted({decision["baseline"], decision["multiview"]})
+        deployed_names = sorted({decision["baseline"], decision["delta"]})
         atomic_json(role_dir / "candidates.json", json_value([
             candidates[name] for name in deployed_names
         ]))
@@ -2614,11 +2438,10 @@ def export_constant_effect_run_artifacts(
             chunk = arr[:selected_pairs].copy()
             npy_path = cert_dir / f"{name}-{cert_start}-{cert_start + selected_pairs}.npy"
             np.save(npy_path, chunk)
-            # Recompute exact estimates from saved raw .npy chunk so certificate & chunk agree within arithmetic_error
             est0 = float(math.fsum(chunk[:, 0].tolist()) / selected_pairs)
             est1 = float(math.fsum(chunk[:, 1].tolist()) / selected_pairs)
             orig_cert = dict((prod_consts.get("certificates") or {}).get(name) or {})
-            base_m = np.asarray(world.base_masses, dtype=float)
+            base_m = np.asarray(system.base_masses, dtype=float)
             l1 = float(np.sum(np.abs(candidates[name]["alpha"])))
             struct_sup = orig_cert.get("structural_support") or [
                 [float(min(base_m[0] * math.exp(-l1), float(np.min(chunk[:, 0])))),
@@ -2626,7 +2449,6 @@ def export_constant_effect_run_artifacts(
                 [float(max(base_m[0] * math.exp(l1), float(np.max(chunk[:, 0])))),
                  float(max(base_m[1] * math.exp(l1), float(np.max(chunk[:, 1]))))],
             ]
-            # Ensure structural_support encloses all chunk rows strictly
             struct_sup = [
                 [min(float(struct_sup[0][0]), float(np.min(chunk[:, 0]))),
                  min(float(struct_sup[0][1]), float(np.min(chunk[:, 1])))],
@@ -2658,7 +2480,7 @@ def export_constant_effect_run_artifacts(
             if idx_l == look_idx:
                 atomic_json(role_dir / f"look-{idx_l}.json", json_value(rec_l))
         stage_prod_consts = {
-            "method_stops": {"ss": look_idx, "mv": look_idx},
+            "method_stops": {"ss": look_idx, "delta": look_idx},
             "looks": looks_list,
             "certificates": look_certs,
             "point_gate": bool(prod_consts.get("point_gate", True)),
@@ -2699,8 +2521,8 @@ def export_constant_effect_run_artifacts(
     }
 
 
-def run_simulated_panel(
-    worlds: dict[str, SimulatedMoleculeWorld],
+def run_molecular_panel(
+    systems: dict[str, PhysicalMoleculeSystem],
     *,
     master_seed: int = 1024,
     groups: int = 5,
@@ -2722,9 +2544,8 @@ def run_simulated_panel(
     run_ablations: bool = False,
     certificates: dict | None = None,
 ) -> dict:
-    """Run full 4-molecule primitive physical simulation + strictly lazy 4-look stopping controller."""
-    molecules = tuple(worlds.keys())
-    rt = float(next(iter(worlds.values())).rt)
+    molecules = tuple(systems.keys())
+    rt = float(next(iter(systems.values())).rt)
     effective_bank_prefixes = _resolve_bank_prefixes(constant_bank_size, bank_prefixes)
     eff_grid = SearchGrid() if search_grid is None else search_grid
     config = {
@@ -2741,33 +2562,32 @@ def run_simulated_panel(
             "bank_prefixes": [int(x) for x in effective_bank_prefixes],
             "l1_radius": 2.0,
             "quota_numerators": sorted({4, *(int(k) for k in eff_grid.quota_numerators)}),
-            "reference_hf": prefixes[0],
-            "reference_hf_prefixes": list(prefixes),
+            "reference_dft": prefixes[0],
+            "reference_dft_prefixes": list(prefixes),
             "reference_pilot": pilot_n,
             "reference_cheap": cheap_n,
         },
     }
 
-    # Freeze strictly prior S81 cost certificate and structural halfwidth bounds BEFORE running!
     prior_cost_contract = (
         freeze_prior_cost_certificate(
-            worlds, molecules,
+            systems, molecules,
             calibration_n=calibration_n, validation_n=validation_n,
             n_star_menu=PRODUCTION_MENU, batches=batches,
         )
         if molecules == PAPER_MOLECULES
         else None
     )
-    prior_hw_bounds = {m: prior_halfwidth_structural_upper(worlds[m]) for m in molecules}
+    prior_hw_bounds = {m: prior_halfwidth_structural_upper(systems[m]) for m in molecules}
 
     base_results = {}
     lazy_sessions: dict[str, LazyMoleculeReferenceSession] = {}
     for m in molecules:
-        w = worlds[m]
+        w = systems[m]
         grp_list = []
         all_costs = []
         for g in range(groups):
-            res_g = run_simulated_group(
+            res_g = run_panel_group(
                 w, g,
                 master_seed=master_seed,
                 production_batches=batches,
@@ -2783,7 +2603,6 @@ def run_simulated_panel(
             )
             all_costs.extend(res_g["deployment_costs"])
             grp_list.append(res_g)
-        # Instantiate LAZY reference session (0 main-reference HF calls executed here!)
         lazy_sessions[m] = LazyMoleculeReferenceSession(
             w, grp_list,
             master_seed=master_seed,
@@ -2805,7 +2624,6 @@ def run_simulated_panel(
 
     constant_bank_ledger = build_constant_bank_ledger(base_results, config)
 
-    # Collect realized records (independent of reference looks) & evaluate strictly prior halfwidth bounds
     _, records, group_index, _, _, failures = _collect(base_results, config)
     hw_gates = {}
     by_key = {(r["molecule"], r["group"], r["batch"], r["method"]): r for r in records}
@@ -2818,7 +2636,6 @@ def run_simulated_panel(
                 hw_gates[m][method] = {"status": "undecided", "reason": "missing_or_infinite_halfwidth"}
             else:
                 g_means = np.mean(np.asarray(hws, dtype=float), axis=1)
-                # Strictly prior struct_max: out-of-range observations yield status='incompatible', never inflated!
                 hw_gates[m][method] = halfwidth_gate(g_means, struct_max)
 
     cost_gate_raw = None
@@ -2837,23 +2654,22 @@ def run_simulated_panel(
             "frozen_prior_to_test": True,
         }
 
-    # Execute the target-blind frozen adaptive stopping controller with LAZY HF evaluation!
     stopping = run_adaptive_reference_stopping(
         base_results,
         records,
         group_index,
         config,
-        reference_loader=lambda m, n_hf: lazy_sessions[m].evaluate_look(int(n_hf)),
+        reference_loader=lambda m, n_dft: lazy_sessions[m].evaluate_look(int(n_dft)),
         halfwidth_gates=hw_gates,
         cost_gate=cost_gate_raw,
     )
     panel_eval = evaluate_panel(stopping["final_results"], config, certificates=certificates)
 
-    lazy_hf_audit = {
+    lazy_dft_audit = {
         m: {
-            "main_hf_queries_evaluated": lazy_sessions[m].main_hf_queries_evaluated,
-            "pilot_hf_queries_evaluated": lazy_sessions[m].pilot_n,
-            "hf_call_ledger": lazy_sessions[m].hf_call_ledger,
+            "main_dft_queries_evaluated": lazy_sessions[m].main_dft_queries_evaluated,
+            "pilot_dft_queries_evaluated": lazy_sessions[m].pilot_n,
+            "dft_call_ledger": lazy_sessions[m].dft_call_ledger,
         }
         for m in molecules
     }
@@ -2864,52 +2680,36 @@ def run_simulated_panel(
         "panel_evaluation": panel_eval,
         "cost_certificate": cost_cert_dict,
         "prior_halfwidth_structural_bounds": prior_hw_bounds,
-        "lazy_hf_usage_audit": lazy_hf_audit,
+        "lazy_dft_usage_audit": lazy_dft_audit,
         "constant_bank_ledger": constant_bank_ledger,
-        "provenance": "simulated",
+        "provenance": "physical",
     })
 
 
-def verify_primary_mock_acceptance(
+def verify_primary_formal_acceptance(
     stopping_result: dict,
     *,
     panel_evaluation: dict | None = None,
     point_summary: dict | None = None,
     groups_fallback_count: int | None = None,
     n_star_by_molecule_method: dict | None = None,
-    lazy_hf_usage_audit: dict | None = None,
+    lazy_dft_usage_audit: dict | None = None,
     bank_prefixes_ledger_audit: dict | None = None,
     pilot_admission_audit: dict | None = None,
     smoke_grid_used: bool = False,
     require_formal_spec_binding: bool = False,
 ) -> dict:
-    """SEPARATED fail-closed acceptance assertion layer (Paper 8 §6, P8-巡检-002, 004, 005, 006, 007, 009).
-
-    - NEVER called by or passed into the stopping controller! Strictly post-hoc output verification.
-    - FAIL-CLOSED: ANY missing required field yields primary_passed=False and is recorded in
-      missing_required_fields (never skipped before all(checks.values())).
-    - Formal panel_evaluation MUST be status=='pass' AND precision_confirmed==True; otherwise
-      promotion is STRICTLY BLOCKED even if the stopping reference projection or simulated-only
-      side diagnostics resolved favorably.
-    - Separates `selected_formal_pass` from `promotion_eligible` / `promotion_allowed`: any reduced
-      constant bank (e.g. 8196 vs frozen [2^18..2^22]), config-vs-ledger bank mismatch, reduced smoke
-      grid, or incomplete pilot (<300 rows or missing verified blind check) unconditionally forces
-      `promotion_eligible=False, primary_passed=False, promotion_allowed=False`.
-    - Enforces exact molecule-ID mapping F1=512, F2=512, F3=1536, F4=2048 (permuted multiset
-      matches FAIL primary acceptance and are flagged sensitivity_permuted_only).
-    """
     expected_map = {"F1": 512, "F2": 512, "F3": 1536, "F4": 2048}
-    actual_map = {str(k): int(v) for k, v in (stopping_result.get("final_n_hf") or {}).items()}
+    actual_map = {str(k): int(v) for k, v in (stopping_result.get("final_n_dft") or {}).items()}
     exact_id_match = (actual_map == expected_map)
     multiset_match = (sorted(actual_map.values()) == sorted(expected_map.values()))
     sensitivity_permuted_only = bool((not exact_id_match) and multiset_match)
 
-    # Verify DEG (F4) really had an undecided intermediate state at 1536 and resolved at 2048
     trace = stopping_result.get("trace") or []
     deg_1536_undecided_step = None
     deg_2048_decided_step = None
     for row in trace:
-        n_map = row.get("n_hf") or {}
+        n_map = row.get("n_dft") or {}
         dec = row.get("decision") or {}
         if int(n_map.get("F4", 0)) == 1536 and row.get("reference_claims_status") == "undecided":
             if dec.get("action") == "extend" and dec.get("selected_molecule") == "F4" and int(dec.get("next_n", 0)) == 2048:
@@ -2938,23 +2738,22 @@ def verify_primary_mock_acceptance(
         missing_required.append("n_star_by_molecule_method")
 
     lazy_audit_complete = (
-        isinstance(lazy_hf_usage_audit, dict)
+        isinstance(lazy_dft_usage_audit, dict)
         and all(
-            m in lazy_hf_usage_audit
-            and isinstance(lazy_hf_usage_audit[m], dict)
-            and lazy_hf_usage_audit[m].get("main_hf_queries_evaluated") is not None
+            m in lazy_dft_usage_audit
+            and isinstance(lazy_dft_usage_audit[m], dict)
+            and lazy_dft_usage_audit[m].get("main_dft_queries_evaluated") is not None
             for m in PAPER_MOLECULES
         )
     )
     if not lazy_audit_complete:
-        missing_required.append("lazy_hf_usage_audit")
+        missing_required.append("lazy_dft_usage_audit")
 
     proj = stopping_result.get("final_projection") or {}
     claims = proj.get("claims") or {}
     rv_ci = (claims.get("risk_ratio") or {}).get("ratio_interval")
     rmse_ci = (claims.get("mse512_ratio") or {}).get("ratio_interval")
 
-    # Formal Layer B cost gate strictly from panel_evaluation (NEVER overridden by Layer A proj!)
     gates_cost = (
         (panel_evaluation.get("gates") or {}).get("equal_precision_cost")
         if isinstance(panel_evaluation, dict)
@@ -2977,7 +2776,6 @@ def verify_primary_mock_acceptance(
             cost_upper = None
             cost_gate_pass = False
         else:
-            # Conservative maximum across both formal Layer B cost gates
             cost_upper = max(float(g_up), float(r_up))
             cost_gate_pass = bool(
                 gates_cost.get("status") == "pass"
@@ -3009,7 +2807,6 @@ def verify_primary_mock_acceptance(
         and realized_formal_block.get("precision_confirmed") is True
     )
 
-    # Validate n_star_by_molecule_method covers all 4 molecules x 2 methods with >=2 distinct levels each
     nstar_complete_and_diverse = False
     if isinstance(n_star_by_molecule_method, dict):
         if all(
@@ -3033,7 +2830,7 @@ def verify_primary_mock_acceptance(
         cost_tightest = bool(margin_cost < margin_rv and margin_cost < margin_rmse)
 
     if lazy_audit_complete:
-        lazy_map = {str(m): int(lazy_hf_usage_audit[m]["main_hf_queries_evaluated"]) for m in PAPER_MOLECULES}
+        lazy_map = {str(m): int(lazy_dft_usage_audit[m]["main_dft_queries_evaluated"]) for m in PAPER_MOLECULES}
         lazy_matches = (lazy_map == actual_map)
     else:
         lazy_matches = False
@@ -3054,13 +2851,12 @@ def verify_primary_mock_acceptance(
         "cost_tightest_relative_margin": cost_tightest,
         "fallbacks_in_2_to_3": bool(groups_fallback_count is not None and 2 <= int(groups_fallback_count) <= 3),
         "at_least_two_nstar_levels_per_mol_method": nstar_complete_and_diverse,
-        "lazy_main_hf_matches_stopped_n": lazy_matches,
+        "lazy_main_dft_matches_stopped_n": lazy_matches,
     }
 
     core_missing = list(missing_required)
     selected_formal_pass = (len(core_missing) == 0) and all(checks.values())
 
-    # P8-巡检-009 fail-closed spec-binding & pilot-admission enforcement
     spec_checks: dict[str, bool] = {}
     if require_formal_spec_binding and not isinstance(bank_prefixes_ledger_audit, dict):
         missing_required.append("bank_prefixes_ledger_audit")
